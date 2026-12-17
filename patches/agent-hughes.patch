@@ -2447,16 +2447,17 @@ index 8edc5aa..903f0da 100644
 +CONFIG_MUSE_UI_LANG_ZH=y
 diff --git a/esp32/devices/sdkconfig.muse-waveshare-s3-175c-zh-misans b/esp32/devices/sdkconfig.muse-waveshare-s3-175c-zh-misans
 new file mode 100644
-index 0000000..cf4839f
+index 0000000..7d51ef2
 --- /dev/null
 +++ b/esp32/devices/sdkconfig.muse-waveshare-s3-175c-zh-misans
-@@ -0,0 +1,13 @@
+@@ -0,0 +1,14 @@
 +CONFIG_MUSE_CJK_FONT_MISANS=y
 +CONFIG_MUSE_UI_LANG_ZH=y
 +CONFIG_MUSE_AVATAR_SYNC=y
 +CONFIG_MUSE_AVATAR_ANIMATIONS=y
 +CONFIG_MUSE_AVATAR_CAROUSEL=y
 +CONFIG_MUSE_AVATAR_CAROUSEL_S=20
++CONFIG_MUSE_PIXEL_AVATAR=y
 +CONFIG_MUSE_TTS_FROM_CLOUD=y
 +CONFIG_MUSE_TTS_FISH=y
 +CONFIG_MUSE_TTS_FISH_VOLUME_DB=6
