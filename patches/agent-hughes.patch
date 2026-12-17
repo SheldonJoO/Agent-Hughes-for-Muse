@@ -1238,10 +1238,10 @@ index b6528fe..ee5c23e 100644
      lv_label_set_text(s_slider_by, "");
      lv_obj_align(s_slider_by, LV_ALIGN_TOP_MID, 0,
 diff --git a/esp32/components/muse/muse_input.c b/esp32/components/muse/muse_input.c
-index e3d565f..2275efa 100644
+index e3d565f..26838b2 100644
 --- a/esp32/components/muse/muse_input.c
 +++ b/esp32/components/muse/muse_input.c
-@@ -2137,6 +2137,55 @@ static void x25519_selftest_task(void *arg)
+@@ -2137,6 +2137,70 @@ static void x25519_selftest_task(void *arg)
  
  static bool console_command(char *line, bool whole)
  {
@@ -1294,6 +1294,21 @@ index e3d565f..2275efa 100644
 +        return true;
 +    }
 +#endif
++    /* Agent Hughes: idle avatar vertical offset (px, positive = down). */
++    if (!strncmp(line, "avatar.y=", 9)) {
++        int px = 0;
++        bool ok = sscanf(line + 9, "%d", &px) == 1 &&
++                  px >= MUSE_AVATAR_Y_MIN && px <= MUSE_AVATAR_Y_MAX;
++        if (ok) muse_ui_set_avatar_y(px);
++        printf("@avatar.y %s\n", ok ? "saved" : "error");
++        fflush(stdout);
++        return true;
++    }
++    if (!strcmp(line, "avatar.y")) {
++        printf("@avatar.y %d px (effective)\n", muse_settings_avatar_y());
++        fflush(stdout);
++        return true;
++    }
  #if CONFIG_MUSE_HATCH
      if (whole && muse_options_console(line)) {
          muse_state_poke();
@@ -2031,10 +2046,10 @@ index 8ecda3f..f735f65 100644
          muse_pass_geom_grid(&s_g, lines, s_prompt_caps);
      }
 diff --git a/esp32/components/muse/muse_settings.c b/esp32/components/muse/muse_settings.c
-index 2f42786..976ad9d 100644
+index 2f42786..9d73b1e 100644
 --- a/esp32/components/muse/muse_settings.c
 +++ b/esp32/components/muse/muse_settings.c
-@@ -447,6 +447,78 @@ size_t muse_settings_hatch_token_len(void)
+@@ -447,6 +447,105 @@ size_t muse_settings_hatch_token_len(void)
      return n;
  }
  
@@ -2110,14 +2125,41 @@ index 2f42786..976ad9d 100644
 +}
 +#endif
 +
++/* Idle avatar vertical nudge (Agent Hughes). Positive = down. */
++#define AVATAR_Y_NVS "avatar_y"
++int muse_settings_avatar_y(void)
++{
++    if (s_nvs) {
++        uint8_t v;
++        esp_err_t err = nvs_get_u8(s_nvs, AVATAR_Y_NVS, &v);
++        if (err == ESP_OK) {
++            int px = (int)(int8_t)v;
++            if (px >= MUSE_AVATAR_Y_MIN && px <= MUSE_AVATAR_Y_MAX) return px;
++        }
++    }
++    return MUSE_AVATAR_Y_NUDGE;
++}
++bool muse_settings_set_avatar_y(int px)
++{
++    if (!s_nvs || px < MUSE_AVATAR_Y_MIN || px > MUSE_AVATAR_Y_MAX) return false;
++    esp_err_t err;
++    if (px == MUSE_AVATAR_Y_NUDGE) {
++        err = nvs_erase_key(s_nvs, AVATAR_Y_NVS);
++    } else {
++        err = nvs_set_u8(s_nvs, AVATAR_Y_NVS, (uint8_t)(int8_t)px);
++    }
++    if (err == ESP_OK || err == ESP_ERR_NVS_NOT_FOUND) err = nvs_commit(s_nvs);
++    return err == ESP_OK;
++}
++
  /* Valid before muse_settings_init() and in a boot that never runs it: the store is read through a read-only
   * handle of its own. Only the store saying there's nothing (no namespace yet, or no token) is "no token"; any
   * other error counts as one. */
 diff --git a/esp32/components/muse/muse_settings.h b/esp32/components/muse/muse_settings.h
-index 52a3e45..f9cf830 100644
+index 52a3e45..4c76cb0 100644
 --- a/esp32/components/muse/muse_settings.h
 +++ b/esp32/components/muse/muse_settings.h
-@@ -221,3 +221,22 @@ bool muse_settings_set_hatch_host(const char *host);
+@@ -221,3 +221,34 @@ bool muse_settings_set_hatch_host(const char *host);
  void muse_settings_set_hatch_vm(const char *vm);
  /* append=true adds to the stored token (for chunked BLE writes). */
  esp_err_t muse_settings_set_hatch_token(const char *token, bool append);
@@ -2140,6 +2182,18 @@ index 52a3e45..f9cf830 100644
 +int  muse_settings_fish_volume_db(void);
 +bool muse_settings_set_fish_volume_db(int db);
 +#endif
++
++/* Idle avatar vertical nudge in px (positive = down), Agent Hughes. Stored in
++ * NVS so `avatar.y=N` survives reboot; the build default applies when unset. */
++#ifndef CONFIG_MUSE_AVATAR_Y_NUDGE
++#define MUSE_AVATAR_Y_NUDGE 40
++#else
++#define MUSE_AVATAR_Y_NUDGE CONFIG_MUSE_AVATAR_Y_NUDGE
++#endif
++#define MUSE_AVATAR_Y_MIN (-64)
++#define MUSE_AVATAR_Y_MAX 128
++int  muse_settings_avatar_y(void);
++bool muse_settings_set_avatar_y(int px);
 diff --git a/esp32/components/muse/muse_settings_ui.c b/esp32/components/muse/muse_settings_ui.c
 index b5a9d44..b42fe0f 100644
 --- a/esp32/components/muse/muse_settings_ui.c
@@ -2224,7 +2278,7 @@ index 83bdadb..d6c8234 100644
  #define CJK_FONT muse_font_cjk_noto_16
  #elif CONFIG_MUSE_CJK_FONT
 diff --git a/esp32/components/muse/muse_ui.c b/esp32/components/muse/muse_ui.c
-index 7fc17c4..681b0d2 100644
+index 7fc17c4..c2ea965 100644
 --- a/esp32/components/muse/muse_ui.c
 +++ b/esp32/components/muse/muse_ui.c
 @@ -1098,7 +1098,10 @@ static const lv_font_t *font_pick(const lv_font_t *full, const lv_font_t *compac
@@ -2239,7 +2293,53 @@ index 7fc17c4..681b0d2 100644
  LV_FONT_DECLARE(muse_font_cjk_noto_16)
  #define CJK_FONT muse_font_cjk_noto_16
  #elif CONFIG_MUSE_CJK_FONT
-@@ -2500,7 +2503,7 @@ static void notify_sync(void)
+@@ -1374,6 +1377,32 @@ static void move_muse(int px, int y)
+     lv_anim_start(&a);
+ }
+ 
++/* Agent Hughes: runtime avatar Y offset. s_applied_y tracks the nudge already
++ * folded into s_big_y so a live change shifts by the delta without recomputing
++ * the whole layout. */
++static int s_applied_y = MUSE_AVATAR_Y_NUDGE;
++
++static void avatar_y_lvgl(const char *arg)
++{
++    int px = muse_settings_avatar_y();
++    int delta = px - s_applied_y;
++    s_applied_y = px;
++    s_big_y += delta;
++    s_muse_y += delta;
++    s_to_y += delta;
++    lv_obj_align(s_canvas, LV_ALIGN_CENTER, 0, s_muse_y);
++}
++
++/* From the console task: store then reposition on the LVGL task. */
++void muse_ui_set_avatar_y(int px)
++{
++    if (muse_settings_set_avatar_y(px)) {
++        char arg[16];
++        snprintf(arg, sizeof(arg), "%d", px);
++        muse_ui_run_in_lvgl(avatar_y_lvgl, arg);
++    }
++}
++
+ static int reply_glyph_px(uint32_t letter, uint32_t next)
+ {
+     int layout = s_page_for >= 0 ? s_page_for : ANSWER_HEARD;
+@@ -2080,6 +2109,12 @@ static void build_screen(void)
+     int meter_y = cap_top - 6 - METER_SEG_PX / 2;
+     int art_bottom = meter_y - METER_SEG_PX / 2 - 4;
+     s_big_y = s_small ? 0 : art_bottom - (s_canvas_px / 2 - ART_BLANK_ROWS * (s_canvas_px / MUSE_PX_W));
++    if (!s_home && !s_small) {
++        s_applied_y = muse_settings_avatar_y();
++        s_big_y += s_applied_y;   /* Agent Hughes: runtime-adjustable idle art offset */
++    } else {
++        s_applied_y = 0;
++    }
+     if (s_home) {
+         s_big_y = s_hg.muse_y;
+     }
+@@ -2500,7 +2535,7 @@ static void notify_sync(void)
      if (s_notify_pending_show) {
          s_notify_pending_show = false;
          s_notify_active = true;
@@ -2248,7 +2348,7 @@ index 7fc17c4..681b0d2 100644
          if (s_notify_msg) lv_label_set_text(s_notify_msg, s_notify_msg_buf);
          /* Never raised: made before the pairing card, the cover and the
           * passcode screens on the top layer, it stays under them. */
-@@ -2851,7 +2854,9 @@ static void build_overlays(void)
+@@ -2851,7 +2886,9 @@ static void build_overlays(void)
      lv_obj_set_style_radius(s_camera_hint, 18, 0);
      lv_obj_add_flag(s_camera_hint, LV_OBJ_FLAG_HIDDEN);
      lv_obj_t *hint_text = lv_label_create(s_camera_hint);
@@ -2259,7 +2359,7 @@ index 7fc17c4..681b0d2 100644
      lv_obj_center(hint_text);
      lv_obj_add_event_cb(s_camera_hint, on_camera_hint_clicked, LV_EVENT_CLICKED, NULL);
  #endif
-@@ -2874,7 +2879,9 @@ static void build_overlays(void)
+@@ -2874,7 +2911,9 @@ static void build_overlays(void)
          lv_obj_set_style_text_align(s_end_hint_lbl, LV_TEXT_ALIGN_CENTER, 0);
          lv_obj_align(s_talk_hint_lbl, t->align, t->x + (t->x < 0 ? -CALL_HINT_OUT : CALL_HINT_OUT), t->y + 36);
          lv_obj_align(s_end_hint_lbl, k->align, k->x + (k->x < 0 ? -CALL_HINT_OUT : CALL_HINT_OUT), k->y + 36);
@@ -2270,7 +2370,7 @@ index 7fc17c4..681b0d2 100644
          lv_obj_add_flag(s_talk_hint_lbl, LV_OBJ_FLAG_HIDDEN);
          lv_obj_add_flag(s_end_hint_lbl, LV_OBJ_FLAG_HIDDEN);
  #endif
-@@ -2902,11 +2909,11 @@ static void build_overlays(void)
+@@ -2902,11 +2941,11 @@ static void build_overlays(void)
      lv_obj_add_flag(s_notify_card, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_HIDDEN);
      lv_obj_add_event_cb(s_notify_card, on_notify_clicked, LV_EVENT_CLICKED, NULL);
  
@@ -2284,7 +2384,7 @@ index 7fc17c4..681b0d2 100644
  
      s_notify_msg = make_label(s_notify_card, font_pick(&lv_font_montserrat_20, FONT_COMPACT), COLOR_LIT);
      lv_obj_set_width(s_notify_msg, lv_pct(100));
-@@ -2915,9 +2922,9 @@ static void build_overlays(void)
+@@ -2915,9 +2954,9 @@ static void build_overlays(void)
      lv_obj_remove_flag(s_notify_msg, LV_OBJ_FLAG_CLICKABLE);
      lv_label_set_text(s_notify_msg, "");
  
@@ -2296,7 +2396,7 @@ index 7fc17c4..681b0d2 100644
  #endif
  
  #if CONFIG_MUSE_HATCH
-@@ -3398,10 +3405,11 @@ static void update_chrome(float now)
+@@ -3398,10 +3437,11 @@ static void update_chrome(float now)
      } else if (let_go) {
          /* What happens if it isn't: the power chip's long press is ROM
           * download mode (the physical recovery tier, kept as it is). */
@@ -2312,7 +2412,7 @@ index 7fc17c4..681b0d2 100644
              lv_label_set_text(s_pair_hint, hint);
          }
      } else if (b.passkey || confirm) {
-@@ -4032,6 +4040,11 @@ static void volume_watch(void)
+@@ -4032,6 +4072,11 @@ static void volume_watch(void)
      if (!by) {
          return;
      }
@@ -2324,6 +2424,18 @@ index 7fc17c4..681b0d2 100644
  #if CONFIG_MUSE_GADGET_BLE_LIVE_CALL
      if (muse_call_volume_by(by)) {
          return;
+diff --git a/esp32/components/muse/muse_ui.h b/esp32/components/muse/muse_ui.h
+index ca6ad75..94becb0 100644
+--- a/esp32/components/muse/muse_ui.h
++++ b/esp32/components/muse/muse_ui.h
+@@ -143,3 +143,7 @@ void muse_ui_bench_demo(bool enabled);
+ /* Bench (console ui.redraw=N): N timed full redraws of the screen on show (min, average, max microseconds).
+  * On the LVGL task only (muse_ui_run_in_lvgl). */
+ void muse_ui_redraw_cost(int n, uint32_t *min_us, uint32_t *avg_us, uint32_t *max_us);
++
++/* Agent Hughes: idle avatar vertical offset in px (positive = down). Stores to
++ * NVS and repositions live; any task. Read back with muse_settings_avatar_y(). */
++void muse_ui_set_avatar_y(int px);
 diff --git a/esp32/components/muse/muse_vdec.c b/esp32/components/muse/muse_vdec.c
 index 40db525..4ebe145 100644
 --- a/esp32/components/muse/muse_vdec.c
