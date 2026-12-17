@@ -14,10 +14,35 @@ index fcf864a..014ec12 100644
      elseif(CONFIG_MUSE_CJK_FONT)
          list(APPEND srcs "fonts/muse_font_cjk_16.c")
 diff --git a/esp32/components/muse/Kconfig b/esp32/components/muse/Kconfig
-index 75e2100..f900b1c 100644
+index 75e2100..e027fb5 100644
 --- a/esp32/components/muse/Kconfig
 +++ b/esp32/components/muse/Kconfig
-@@ -566,6 +566,19 @@ menu "Muse"
+@@ -85,6 +85,24 @@ menu "Muse"
+             don't give anyone an image built with it (clearing the avatar,
+             unpairing or a factory reset doesn't remove it). Empty embeds none.
+ 
++    config MUSE_AVATAR_CAROUSEL
++        bool "Rotate through all installed avatar clips while idle (Agent Hughes)"
++        depends on MUSE_AVATAR_ANIMATIONS
++        default y
++        help
++            Upstream selects a clip from Muse's pose (waking on boot, working
++            while thinking, idle otherwise), so clips installed beyond those
++            states never play. With this on, an idle pet cycles through every
++            loopable clip present in the pack, one every CAROUSEL_S seconds,
++            making a five-clip pack behave like a slideshow. Waking and
++            celebrate stay one-shot and are left to their normal triggers.
++
++    config MUSE_AVATAR_CAROUSEL_S
++        int "Seconds each clip stays on screen in the idle carousel"
++        depends on MUSE_AVATAR_CAROUSEL
++        range 5 300
++        default 20
++
+     # Always present in sdkconfig.json, including when the bool is disabled.
+     # The component manager resolves manifests before all managed Kconfigs.
+     config MUSE_AVATAR_DEPS
+@@ -566,6 +584,19 @@ menu "Muse"
              and the subtitles' capabilities say Latin-1 only, so a client
              sends no CJK.
  
@@ -37,7 +62,7 @@ index 75e2100..f900b1c 100644
      config MUSE_CJK_FONT_NOTO
          bool "Draw CJK captions with Noto Sans SC instead of Unifont"
          depends on MUSE_CJK_FONT && !MUSE_UI_FREEINK
-@@ -577,6 +590,19 @@ menu "Muse"
+@@ -577,6 +608,49 @@ menu "Muse"
              rarer characters and Korean show as boxes. Takes about 910 KB of
              flash, against about 1.2 MB. E-paper boards draw Unifont only.
  
@@ -54,10 +79,40 @@ index 75e2100..f900b1c 100644
 +            the stream fails the reply falls back to silent captions. Turn off
 +            to restore text-only replies.
 +
++    config MUSE_TTS_FISH
++        bool "Speak replies with a Fish Audio cloned voice (Agent Hughes)"
++        depends on MUSE_ENABLED && !MUSE_UI_FREEINK && !MUSE_BOARD_WXM_WG1200
++        default n
++        help
++            Send each spoken reply's text to the Fish Audio /v1/tts API and
++            play the returned MP3 through the same speaker path. Uses the
++            s3-pro-free model and a fixed voice reference_id; the API key is
++            stored on the device (NVS) via the voice.fish.key console command
++            and is never compiled into the firmware or written to the log.
++            Covers both held-talk replies and Muse's proactive announcements.
++            Requires network reachability (a proxy can be configured). When no
++            key is stored, falls back to Muse's cloud TTS if that is enabled,
++            otherwise to silent captions.
++
++    config MUSE_TTS_FISH_REF
++        string "Fish Audio voice reference_id (cloned voice)"
++        depends on MUSE_TTS_FISH
++        default ""
++        help
++            Deprecated: the reference_id is a personal voice identifier and is
++            now stored in NVS at run time via the console command
++            "voice.fish.ref=<id>". Kept only for build compatibility; leave
++            empty. Never put a real reference_id in a public build.
++
++    config MUSE_TTS_FISH_API_BASE
++        string "Fish Audio API base URL"
++        depends on MUSE_TTS_FISH
++        default "https://api.fish.audio"
++
      config MUSE_LATIN_FONT
          bool "Show Vietnamese and other accented letters in captions"
          depends on MUSE_ENABLED && !MUSE_UI_FREEINK
-@@ -629,7 +655,7 @@ menu "Muse"
+@@ -629,7 +703,7 @@ menu "Muse"
              language you speak to it, and the serial console stays in
              English for the tools that read it. The button menu and the
              pairing card are translated; the touch boards' settings pages
@@ -66,7 +121,7 @@ index 75e2100..f900b1c 100644
  
          config MUSE_UI_LANG_EN
              bool "English"
-@@ -644,6 +670,15 @@ menu "Muse"
+@@ -644,6 +718,15 @@ menu "Muse"
              help
                  Also translates the touch boards' settings pages and the
                  latest-reply page.
@@ -82,6 +137,176 @@ index 75e2100..f900b1c 100644
      endchoice
  
      choice MUSE_JC3248W535_MIC
+diff --git a/esp32/components/muse/fonts/LICENSE-misans.txt b/esp32/components/muse/fonts/LICENSE-misans.txt
+new file mode 100644
+index 0000000..466373a
+--- /dev/null
++++ b/esp32/components/muse/fonts/LICENSE-misans.txt
+@@ -0,0 +1,164 @@
++MiSans fonts (https://hyperos.mi.com/font/zh/)
++
++muse_font_misans_16.c is an unaltered subset of MiSans Medium, converted
++for LVGL by tools/muse/gen_cjk_misans_font.sh. MiSans is free for commercial
++use and may be embedded in software; the software must indicate that it uses
++MiSans and retain this notice and the agreement in every copy.
++
++Copyright © 2020-2025 Beijing Xiaomi Mobile Software Co.,Ltd. All Rights Reserved.
++
++The canonical license is Xiaomi's PDF:
++https://hyperos.mi.com/font-download/MiSans字体知识产权许可协议.pdf
++
++## MiSans fonts — `misans-*.woff2` in the web assets
++
++Present wherever the Web App ships: every release archive, the desktop application, the assets the
++server serves, and the npm server package's `web-dist/`. The files are also committed to this
++repository, under `packages/ui/src/fonts/misans/`.
++
++[MiSans](https://hyperos.mi.com/font/) is a typeface licensed by Xiaomi Inc. (小米科技有限责任公司).
++The Frost theme sets its Latin and Chinese text in MiSans Regular (400) and Medium (500), and only a
++browser showing that theme loads them. `packages/ui/scripts/build-misans.py` subsets the two faces
++from Xiaomi's official package into `unicode-range` WOFF2 slices: glyph outlines, metrics, OpenType
++features and name records are kept, the tables that index glyphs are rebuilt for each slice's
++smaller glyph set, and the DSIG table is dropped. The slices are distributed only as part of the
++application, in its source tree, its builds and its npm package, and are never offered on their
++own. The application states that it uses MiSans on the Credits page of the Web App's settings
++(Settings → Credits / 设置 → 版权信息), which names every bundled font with its licence
++(condition 1 of the Agreement).
++
++Every slice keeps the copyright notice of the font files:
++
++Copyright © 2020-2025 Beijing Xiaomi Mobile Software Co.,Ltd. All Rights Reserved.
++
++**License: MiSans Font Intellectual Property License Agreement (MiSans 字体知识产权许可协议).** The
++full text, in Chinese and English, ships beside the fonts in every build as
++`fonts-licenses/misans.txt`, so every copy keeps both the copyright notice and the Agreement
++(condition 4). The canonical copy of the text is `packages/ui/src/fonts/LICENSES/misans.txt`,
++transcribed from the licensor's PDF; the text below repeats it, and the two must be updated
++together.
++
++<details>
++<summary>Full text</summary>
++
++MiSans字体知识产权许可协议
++
++MiSans Font Intellectual Property License Agreement
++
++用户须知：
++
++User Notes:
++
++本《MiSans字体知识产权许可协议》（以下简称“协议”）是您与小米科技有限责任公司（以下简称“小米”或“许可方”）之间有关安装、使用MiSans字体（以下简称“MiSans”或“MiSans字体”）的法律协议。您在使用MiSans的所有或任何部分前，应接受本协议中规定的所有条款和条件。安装、使用MiSans的行为表示您同意接受本协议所有条款的约束。否则，请不要安装和/或使用MiSans，并应立即销毁和删除所有 MiSans 字体包。
++
++The MiSans Font Intellectual Property License Agreement (hereinafter referred to as the “Agreement”) is a legal agreement between You and Xiaomi Inc. (hereinafter referred to as “Xiaomi” or “Licensor”) regarding the installation and use of MiSans fonts (hereinafter referred to “MiSans” or “MiSans Fonts”). You shall accept all of the terms and conditions in the Agreement before using all or any part of MiSans. By installing and using MiSans, You agree to be bound by all of the terms of this Agreement. Otherwise, You shall not install and/or use MiSans, and shall immediately destroy and delete all MiSans font packages.
++
++1．定义
++
++1\. Definition
++
++1.1 “MiSans字体”代表许可方在本协议项下提供并明确标记为“MiSans”的字体软件，包括但不限于以各种形式、格式及媒介存在的源代码、数据库、文档等。
++
++1.1 “MiSans Fonts” refers to the font software clearly marked as “MiSans” that is provided by Licensor under this Agreement, including but not limited to source code, database, and documentation in various forms, formats, and media.
++
++1.2 “用户”或“您”代表行使本协议授予许可的自然人、法人或非法人组织。用户应依照本协议安装、使用MiSans。
++
++1.2 The term “User” or “You” represents the natural person, legal person, or unincorporated organization exercising the license granted in this Agreement. The User shall install and use MiSans according to this Agreement.
++
++1.3 “使用”是指安装、下载、复制、展览或以其他方式通过利用MiSans而获益的行为。
++
++1.3 “Use” refers to the act of installing, downloading, copying, exhibiting, or otherwise benefiting from the use of MiSans.
++
++2．授权许可
++
++2\. Authorization and Permission
++
++根据本协议的条款和条件，许可方在此授予您一份不可转让的、非独占的、免版税的、可撤销的、全球性的版权许可，使您依照本协议约定使用MiSans字体，前提是符合下列条件：
++
++According to the terms and conditions of this Agreement, Licensor hereby grants You a non-transferable, non-exclusive, royalty-free, revocable, and global copyright license to use the MiSans fonts in accordance with this Agreement, provided that the following conditions are met:
++
++1） 您应在软件中特别注明使用了 MiSans 字体。
++
++1\) You shall specifically indicate in the Software that You are using MiSans fonts.
++
++2）您不得对 MiSans 字体或其任何单独组件进行改编或二次开发。
++
++2\) You shall not adapt or redevelop MiSans fonts or any of their individual components.
++
++3）您不得单独将MiSans 字体或其组件对外租赁、再许可、给予、出借或进一步分发字体软件或其任何副本以及重新分发或售卖。此限制不适用于您使用 MiSans 字体创作的任何其他作品。如您使用 MiSans 字体创作宣传素材、logo、应用App等，您有权分发或出售该作品。
++
++3\) You shall not individually rent, sublicense, give, loan, or further distribute the MiSans fonts or their components, or any copies thereof, nor shall you redistribute or sell them. This restriction does not apply to any other work that You create using MiSans fonts. For example, if You use MiSans fonts to create promotional materials, logos, applications (Apps), etc., You shall have the right to distribute or sell that work.
++
++4）您应在 MiSans 字体的任何副本中保留版权声明和本协议。
++
++4\) You shall retain the copyright notice and this Agreement in any copies of MiSans fonts.
++
++5）不可将 MiSans 字体用于任何违法用途。
++
++(5) You shall not use MiSans fonts for any illegal purposes.
++
++3．知识产权
++
++3\. Intellectual Property Rights
++
++MiSans字体软件及其所包含的字体以及小米授权您制作的任何副本均为小米的知识产品，本字库软件的结构、组织和代码以及与本字库软件相关的所有信息均为小米的商业秘密。本字库软件及其所包含的字体受《中华人民共和国著作权法》、《计算机软件保护条例》和其他知识产权法律法规及国际公约、条约的保护。除本协议中明确的许可，小米不授予您对MiSans相关的其他知识产权权利。
++
++MiSans Font Software and the fonts contained therein and any copies that Xiaomi authorizes You to make are the intellectual products of Xiaomi, and the structure, organization, and code of this font software and all information related to this font software are the trade secrets of Xiaomi. This font software and the fonts contained therein are protected by the Copyright Law of the People’s Republic of China, the Regulations on the Protection of Computer Software, and other intellectual property laws and regulations as well as international conventions and treaties. Xiaomi does not grant You any other intellectual property rights related to MiSans except those expressly granted in this Agreement.
++
++4．免责声明
++
++4\. Disclaimer
++
++4.1 MiSans是按“原样”提供的。许可方不对本协议作出任何明示、暗示或依照法令的担保，包括但不限于对适销性、所有权、就某一用途的适用性或不侵犯版权、专利、商标或其他权利的保证。
++
++4.1 MiSans is provided “as is”. The Licensor makes no express, implied, or statutory warranties with respect to this Agreement, including, but not limited to, warranties of merchantability, ownership, fitness for a particular purpose, or non-infringement of copyrights, patents, trademarks, or other rights.
++
++4.2 在任何情况下，许可方及其关联公司均不对任何直接、间接、特殊、附带或间接的损害(包括但不限于购买替代商品或服务)负责。无论根据合同理论、侵权行为(包括过失)理论、严格责任理论或其他法律理论，因使用或无法使用 MiSans 字体，即使许可方及其关联公司已被告知存在这种损害的可能性，而导致的任何方式的业务中断，使用数据或利润的损失，许可方及其关联公司不承担任何责任。
++
++4.2 In no event shall Licensor and its affiliates be liable for any direct, indirect, special, incidental, or consequential damages (including, but not limited to, the purchase of substitute goods or services). Whether under the contract theory, the tort (including negligence) theory, the strict liability theory, or other legal theories, Licensor and its affiliates shall not be liable for any form of business interruption, or loss of service data or profits resulting from the use of or inability to use MiSans fonts, even if Licensor and its affiliates have been advised of the possibility of such damages.
++
++4.3 您需明确承担使用 MiSans 字体的所有责任和风险。如果无法证明 MiSans 有任何缺陷，您将承担所有必要的服务，修复或纠正的全部费用。
++
++4.3 You shall expressly assume all responsibility and risk for using MiSans fonts. If it cannot be proven that MiSans is subject to any defect, You shall be responsible for all necessary services, repairs, or rectifications at full cost.
++
++5．许可终止。
++
++5\. License Termination
++
++一旦您违反本协议的条款，小米随时可能终止本协议、收回授权，并要求您承担相应法律责任。
++
++If You violate the terms of this Agreement, Xiaomi may terminate the Agreement, withdraw the license, and hold You liable for the corresponding legal responsibility at any time.
++
++6．适用法律与管辖。
++
++6\. Applicable Laws and Jurisdiction
++
++本协议适用中华人民共和国的法律。如您与小米就本协议的相关问题发生争议，您与小米均有权向北京市海淀区人民法院提起诉讼。
++
++The Agreement shall be governed by the laws of the People’s Republic of China. In case of any dispute between You and Xiaomi regarding this Agreement, both You and Xiaomi shall have the right to file a lawsuit at Beijing Haidian District People’s Court.
++
++7．一般规定。
++
++7\. General Provisions
++
++7.1 本协议是小米与您之间有关MiSans软件及其所包含的字体的最新许可协议，它将取代先前所有与本字库软件相关的陈述、承诺、宣传或许可协议。
++
++7.1 This is the most recent license agreement between Xiaomi and You regarding the MiSans Software and the fonts contained therein, and it shall supersede all prior representations, undertakings, publicity, or license agreements relating to this font software.
++
++7.2 如果您对本协议有任何疑问或者希望获得有关字体授权许可的任何信息，请通过如下方式与小米联系：
++
++7.2 If You have any questions regarding the Agreement or wish to learn any information regarding the licensing of the Font, please contact Xiaomi as follows:
++
++小米科技有限责任公司
++
++Xiaomi Inc.
++
++地址： 北京市海淀区西二旗中路33号院小米科技园
++
++Address: Xiaomi Campus, No. 33 Xi erqi Middle Road, Haidian District, Beijing,100085,China
++
++邮箱：mengfanqi@xiaomi.com
++
++Email: mengfanqi@xiaomi.com
++
++</details>
 diff --git a/esp32/components/muse/muse_app_view.c b/esp32/components/muse/muse_app_view.c
 index 16af64a..3e7ea76 100644
 --- a/esp32/components/muse/muse_app_view.c
@@ -119,7 +344,7 @@ index 5f3e699..cba20e1 100644
          if (esp_codec_dev_open(s_mic, &fs) != ESP_CODEC_DEV_OK) {
              esp_codec_dev_close(s_spk);
 diff --git a/esp32/components/muse/muse_avatar_motion.c b/esp32/components/muse/muse_avatar_motion.c
-index 531b5a7..6447835 100644
+index 531b5a7..32e694d 100644
 --- a/esp32/components/muse/muse_avatar_motion.c
 +++ b/esp32/components/muse/muse_avatar_motion.c
 @@ -14,6 +14,9 @@
@@ -449,7 +674,31 @@ index 531b5a7..6447835 100644
      vTaskDeleteWithCaps(NULL);
  }
  bool muse_avatar_motion_preview(unsigned clip) {
-@@ -257,14 +400,22 @@ void muse_avatar_motion_tick(const muse_pose_t *pose) {
+@@ -253,18 +396,46 @@ void muse_avatar_motion_tick(const muse_pose_t *pose) {
+     unsigned coverage=atomic_load(&s_coverage);
+     int clip=pose->mode==MUSE_MODE_BOOT && (coverage&(1u<<MUSE_CLIP_WAKING))?MUSE_CLIP_WAKING:
+         pose->mode==MUSE_MODE_THINKING && pose->working>0 && (coverage&(1u<<MUSE_CLIP_WORKING))?MUSE_CLIP_WORKING:MUSE_CLIP_IDLE;
++#if CONFIG_MUSE_AVATAR_CAROUSEL
++    /* Agent Hughes: idle slideshow over every loopable clip installed in the
++     * pack. Upstream's pose mapping only ever reaches waking/working/idle, so
++     * without this, clips like making_something and waiting_for_subagents sit
++     * unused. Driven by pose->t (seconds since boot): no extra state in RAM.
++     * Waking/celebrate are one-shot and deliberately excluded; a manual
++     * preview still takes priority below. */
++    if(pose->mode==MUSE_MODE_IDLE && clip==MUSE_CLIP_IDLE &&
++       esp_timer_get_time()>=atomic_load(&s_preview_until)) {
++        static const int order[]={MUSE_CLIP_IDLE,MUSE_CLIP_WORKING,MUSE_CLIP_MAKING,MUSE_CLIP_WAITING};
++        int slots=0,available[sizeof(order)/sizeof(order[0])];
++        for(unsigned i=0;i<sizeof(order)/sizeof(order[0]);i++)
++            if(coverage&(1u<<order[i])) available[slots++]=order[i];
++        if(slots>1) {
++            int slot=(int)(pose->t/(float)CONFIG_MUSE_AVATAR_CAROUSEL_S)%slots;
++            if(slot<0) slot+=slots;
++            clip=available[slot];
++        }
++    }
++#endif
+     if(pose->mode==MUSE_MODE_IDLE && pose->happy<=0.01f && esp_timer_get_time()<atomic_load(&s_preview_until)) clip=(int)atomic_load(&s_preview);
      atomic_store(&s_want,clip);atomic_store(&s_last_ui,esp_timer_get_time());
      if(pose->mode==MUSE_MODE_LISTENING || pose->mode==MUSE_MODE_SPEAKING || pose->mode==MUSE_MODE_OFF || atomic_load(&s_installing))return;
      portENTER_CRITICAL(&s_guard);bool bound=s_bound;portEXIT_CRITICAL(&s_guard);
@@ -474,7 +723,7 @@ index 531b5a7..6447835 100644
              atomic_store(&s_running,false);
      }
  }
-@@ -293,6 +444,13 @@ static void upload_expire(TimerHandle_t timer) {
+@@ -293,6 +464,13 @@ static void upload_expire(TimerHandle_t timer) {
  }
  void muse_avatar_motion_install_abort(void) {upload_lock();upload_release();upload_unlock();}
  bool muse_avatar_motion_install_begin(size_t size) {
@@ -488,7 +737,7 @@ index 531b5a7..6447835 100644
      upload_lock();upload_release();
      bool ok=size>=64 && size<=MUSE_AVATAR_PACK_MAX && !voice_busy() &&
          keys(s_upload_source,s_upload_binding,&s_upload_epoch) && muse_avatar_files_mount() &&
-@@ -306,7 +464,9 @@ bool muse_avatar_motion_install_begin(size_t size) {
+@@ -306,7 +484,9 @@ bool muse_avatar_motion_install_begin(size_t size) {
          ok=xTimerStart(s_upload_timer,0)==pdPASS;
      }
      if(!ok)upload_release();
@@ -499,7 +748,7 @@ index 531b5a7..6447835 100644
  }
  bool muse_avatar_motion_install_chunk(size_t off,const uint8_t *data,size_t size) {
      upload_lock();
-@@ -314,6 +474,12 @@ bool muse_avatar_motion_install_chunk(size_t off,const uint8_t *data,size_t size
+@@ -314,6 +494,12 @@ bool muse_avatar_motion_install_chunk(size_t off,const uint8_t *data,size_t size
      if(ok) {memcpy(s_upload+off,data,size);s_upload_offset+=size;s_upload_deadline=esp_timer_get_time()+30000000;}
      upload_unlock();return ok;
  }
@@ -512,7 +761,7 @@ index 531b5a7..6447835 100644
  bool muse_avatar_motion_install_commit(void) {
      upload_lock();
      muse_avatar_pack_t pack;
-@@ -329,7 +495,7 @@ bool muse_avatar_motion_install_commit(void) {
+@@ -329,7 +515,7 @@ bool muse_avatar_motion_install_commit(void) {
      if(!ok) {unlink(PACK_TMP);printf("@avatar_install_error %s\n",reason);fflush(stdout);}
      upload_release();upload_unlock();
      if(ok) {
@@ -521,7 +770,7 @@ index 531b5a7..6447835 100644
          atomic_store(&s_failed,false);
      }
      return ok;
-@@ -338,6 +504,6 @@ void muse_avatar_motion_clear(void) {
+@@ -338,6 +524,6 @@ void muse_avatar_motion_clear(void) {
      /* Upload RAM is owned only by the serial task. Binding invalidation
       * rejects its next chunk/commit without freeing it on another task. */
      if(muse_avatar_files_mount()) {unlink(PACK_FILE);unlink(PACK_TMP);}
@@ -641,10 +890,18 @@ index b84049c..2374fb7 100644
      "\"mime_type\":\"audio/wav\",\"filename\":\"voice_note.wav\",\"data_base64\":\""
  #define MUSE_HATCH_NOTE_TAIL "\"}]}"
 diff --git a/esp32/components/muse/muse_chat_session.cpp b/esp32/components/muse/muse_chat_session.cpp
-index 5dbbb09..bc15c09 100644
+index 5dbbb09..3d3c6f3 100644
 --- a/esp32/components/muse/muse_chat_session.cpp
 +++ b/esp32/components/muse/muse_chat_session.cpp
-@@ -2286,9 +2286,17 @@ static void message_done(int i, const char *final_text, bool row = false)
+@@ -65,6 +65,7 @@
+ #include "esp_random.h"
+ #include "esp_timer.h"
+ #include "esp_tls.h"
++#include "esp_http_client.h"
+ #include "network_proxy_tls.h"
+ #include "freertos/FreeRTOS.h"
+ #include "freertos/idf_additions.h"
+@@ -2286,9 +2287,17 @@ static void message_done(int i, const char *final_text, bool row = false)
          ESP_LOGI(TAG, "message %s done (%u chars)", m.id, (unsigned)n);
          return;
      }
@@ -662,7 +919,7 @@ index 5dbbb09..bc15c09 100644
      ESP_LOGI(TAG, "message %s done (%u chars)", m.id, (unsigned)m.len);
  }
  
-@@ -2853,6 +2861,27 @@ static bool has_reply_text(void)
+@@ -2853,6 +2862,145 @@ static bool has_reply_text(void)
  }
  #endif
  
@@ -687,20 +944,184 @@ index 5dbbb09..bc15c09 100644
 +}
 +#endif
 +
++#if CONFIG_MUSE_TTS_FISH
++/* ---- Fish Audio cloned-voice TTS (Agent Hughes) -------------------------
++ * POST the reply text to Fish Audio /v1/tts, feed the returned MP3 into the
++ * same tts_data()/decode() speaker path used by Muse's cloud TTS. Runs on its
++ * own task so the TLS handshake and download never block the chat loop. The
++ * API key is read from NVS at request time and is never logged or compiled in.
++ */
++typedef struct {
++    uint32_t gen;        /* turn generation: stale writes are dropped */
++    int msg;             /* message index this audio belongs to */
++    char *text;          /* PSRAM copy of the reply text (owned by the task) */
++} fish_tts_job_t;
++
++/* tts_data() is defined further down, just after start_tts(). */
++static void tts_data(const uint8_t *data, size_t len);
++
++static esp_err_t fish_http_event(esp_http_client_event_t *ev)
++{
++    fish_tts_job_t *job = (fish_tts_job_t *)ev->user_data;
++    if (ev->event_id == HTTP_EVENT_ON_DATA && ev->data_len > 0) {
++        /* Drop bytes from a turn that already ended: s_turn was recycled. */
++        if (job->gen == s_gen.load() && job->msg == s_turn.tts_msg && !s_turn.silent) {
++            tts_data((const uint8_t *)ev->data, (size_t)ev->data_len);
++        }
++    }
++    return ESP_OK;
++}
++
++static void fish_tts_task(void *arg)
++{
++    fish_tts_job_t job = *(fish_tts_job_t *)arg;
++    free(arg);   /* the struct is on the heap; the text copy stays with us */
++
++    char key[MUSE_FISH_KEY_MAX + 1];
++    char ref[MUSE_FISH_KEY_MAX + 1];
++    bool have_key = muse_settings_fish_key(key);
++    bool have_ref = muse_settings_fish_ref(ref);
++    bool ok = false;
++    if (have_key && have_ref) {
++        /* Build the JSON body with cJSON so text is escaped correctly. */
++        cJSON *root = cJSON_CreateObject();
++        cJSON_AddStringToObject(root, "text", job.text);
++        cJSON_AddStringToObject(root, "reference_id", ref);
++        cJSON_AddStringToObject(root, "format", "mp3");
++        cJSON_AddNumberToObject(root, "temperature", 0.7);
++        cJSON_AddNumberToObject(root, "top_p", 0.7);
++        cJSON *prosody = cJSON_CreateObject();
++        cJSON_AddNumberToObject(prosody, "speed", 1.0);
++        cJSON_AddNumberToObject(prosody, "volume", 0);
++        cJSON_AddItemToObject(root, "prosody", prosody);
++        char *body = cJSON_PrintUnformatted(root);
++        cJSON_Delete(root);
++
++        if (body) {
++            char url[160];
++            snprintf(url, sizeof(url), "%s/v1/tts", CONFIG_MUSE_TTS_FISH_API_BASE);
++            char auth[8 + MUSE_FISH_KEY_MAX + 1];
++            snprintf(auth, sizeof(auth), "Bearer %s", key);
++
++            network_proxy_config_t proxy;
++            network_proxy_get_active(&proxy);
++            bool use_proxy = proxy.type != NETWORK_PROXY_OFF;
++            network_proxy_wipe(&proxy, sizeof(proxy));
++            esp_transport_handle_t transport = use_proxy ? network_proxy_http_transport(true) : NULL;
++            if (!use_proxy || transport) {
++                /* Value-init to zero, then assign fields: g++ with
++                 * -Werror=missing-field-initializers rejects partial
++                 * designated initializers on this C struct. */
++                esp_http_client_config_t cfg = {};
++                cfg.url = url;
++                cfg.method = HTTP_METHOD_POST;
++                cfg.timeout_ms = 30000;
++                cfg.disable_auto_redirect = true;
++                cfg.event_handler = fish_http_event;
++                cfg.buffer_size = 4096;
++                cfg.buffer_size_tx = 4096;
++                cfg.user_data = &job;
++                cfg.crt_bundle_attach = esp_crt_bundle_attach;
++#if CONFIG_ESP_HTTP_CLIENT_ENABLE_CUSTOM_TRANSPORT
++                cfg.transport = transport;
++#else
++                if (transport) {
++                    esp_transport_destroy(transport);
++                    transport = NULL;
++                    ESP_LOGW(TAG, "fish tts proxy needs CUSTOM_TRANSPORT=y");
++                }
++#endif
++                esp_http_client_handle_t c = esp_http_client_init(&cfg);
++                if (c) {
++                    esp_http_client_set_header(c, "Authorization", auth);
++                    esp_http_client_set_header(c, "Content-Type", "application/json");
++                    esp_http_client_set_header(c, "model", "s3-pro-free");
++                    esp_http_client_set_post_field(c, body, (int)strlen(body));
++                    esp_err_t err = esp_http_client_perform(c);
++                    int status = esp_http_client_get_status_code(c);
++                    ok = (err == ESP_OK && status == 200);
++                    if (!ok) {
++                        ESP_LOGW(TAG, "fish tts HTTP %d err %s", status, esp_err_to_name(err));
++                    }
++                    esp_http_client_cleanup(c);
++                }
++                if (transport) esp_transport_destroy(transport);
++            }
++            free(body);
++        }
++        memset(key, 0, sizeof(key));   /* don't leave the secret on the stack */
++        memset(ref, 0, sizeof(ref));
++    }
++    /* Tell decode() the stream is over, so it drains and finishes this
++     * message. Only if the turn is still the one we started for. */
++    if (job.gen == s_gen.load() && job.msg == s_turn.tts_msg) {
++        s_turn.mp3_ended = true;
++    }
++    free(job.text);
++    vTaskDelete(NULL);
++}
++#endif
++
  static void start_tts(void)
  {
      if (s_turn.tts_msg >= 0) {
-@@ -2907,7 +2936,47 @@ static void start_tts(void)
+@@ -2907,7 +3055,91 @@ static void start_tts(void)
          m.pcm_frames = (uint32_t)(shown * MIC_RATE / TEXT_CHARS_PER_S);
          m.tts = TTS_ACTIVE;
          s_turn.tts_msg = i;
+-        s_turn.silent = true;
++        bool tts_started = false;
++#if CONFIG_MUSE_TTS_FISH
++        /* Agent Hughes: prefer the Fish Audio cloned voice. Text is copied to
++         * PSRAM because s_turn is recycled at the next turn; a generation
++         * check in the task drops stale audio. With no key stored, fall back
++         * to Muse's cloud TTS (if built) then to silent captions. */
++        char fish_key_check[MUSE_FISH_KEY_MAX + 1];
++        char fish_ref_check[MUSE_FISH_KEY_MAX + 1];
++        bool fish_ready = muse_settings_fish_key(fish_key_check) &&
++                          muse_settings_fish_ref(fish_ref_check);
++        memset(fish_key_check, 0, sizeof(fish_key_check));
++        memset(fish_ref_check, 0, sizeof(fish_ref_check));
++        if (m.id[0] && strcmp(m.id, "local-notice") && shown > 0 && fish_ready) {
++            const char *src = s_turn.texts ? s_turn.texts + i * TEXT_MAX : nullptr;
++            char *text_copy = (char *)psram_alloc(shown + 1);
++            if (text_copy) {
++                if (src) strlcpy(text_copy, src, shown + 1);
++                else { text_copy[0] = '\0'; }
++                fish_tts_job_t *job = (fish_tts_job_t *)heap_caps_malloc(sizeof(fish_tts_job_t), MALLOC_CAP_8BIT);
++                if (job) {
++                    job->gen = s_turn.gen;
++                    job->msg = i;
++                    job->text = text_copy;
++                    /* Initialize the decoder exactly as the cloud path does. */
++                    s_turn.silent = false;
++                    s_turn.mp3_len = 0;
++                    s_turn.mp3_ended = false;
++                    s_turn.kbps = 0;
++                    s_turn.down_rate = 0;
++                    mp3dec_init(&s_turn.dec);
++                    m.pcm_start = s_turn.pcm_out;
++                    m.pcm_frames = 0;
++                    if (xTaskCreatePinnedToCore(fish_tts_task, "fish_tts", 8 * 1024, job, 5, NULL, 0) == pdPASS) {
++                        tts_started = true;
++                        ESP_LOGI(TAG, "fish tts started (%u chars)", (unsigned)shown);
++                    } else {
++                        free(job);
++                        free(text_copy);
++                    }
++                } else {
++                    free(text_copy);
++                }
++            }
++        }
++#endif
 +#if CONFIG_MUSE_TTS_FROM_CLOUD
++        if (!tts_started) {
 +        /* Fetch the spoken MP3 over the same Noise session. stream_data()
 +         * routes its bytes to tts_data() and its end to tts_end(), so decode()
 +         * plays it at the speaker's volume with the captions following. If the
 +         * account has no voice modality the stream fails and we fall back to
 +         * paced silence below, exactly as before. */
-+        bool tts_started = false;
 +        if (m.id[0] && strcmp(m.id, "local-notice")) {
 +            s_turn.silent = false;
 +            s_turn.mp3_len = 0;
@@ -726,15 +1147,14 @@ index 5dbbb09..bc15c09 100644
 +                ESP_LOGW(TAG, "TTS fetch failed for %s; using silent captions", m.id);
 +            }
 +        }
++        } /* !tts_started (cloud fallback) */
++#endif
 +        if (!tts_started) {
-+            /* Restore the pacing that the TTS attempt reset above. */
++            /* No TTS engine produced audio: restore reading-pace silence. */
 +            s_turn.silent = true;
 +            m.pcm_start = s_turn.pcm_out;
 +            m.pcm_frames = (uint32_t)(shown * MIC_RATE / TEXT_CHARS_PER_S);
 +        }
-+#else
-         s_turn.silent = true;
-+#endif
  #if CONFIG_MUSE_BOARD_WXM_WG1200
          s_turn.pace_us = now_us();
  #endif
@@ -759,6 +1179,51 @@ index b6528fe..ee5c23e 100644
      lv_obj_set_style_text_color(s_slider_by, lv_color_hex(COLOR_DIM), 0);
      lv_label_set_text(s_slider_by, "");
      lv_obj_align(s_slider_by, LV_ALIGN_TOP_MID, 0,
+diff --git a/esp32/components/muse/muse_input.c b/esp32/components/muse/muse_input.c
+index e3d565f..2292551 100644
+--- a/esp32/components/muse/muse_input.c
++++ b/esp32/components/muse/muse_input.c
+@@ -2137,6 +2137,40 @@ static void x25519_selftest_task(void *arg)
+ 
+ static bool console_command(char *line, bool whole)
+ {
++#if CONFIG_MUSE_TTS_FISH
++    /* Fish Audio API key for the cloned voice (Agent Hughes). Secrets are
++     * written to NVS only; queries never echo the key itself. */
++    if (!strncmp(line, "voice.fish.key=", 15)) {
++        const char *key = line + 15;
++        bool ok = muse_settings_set_fish_key(key);   /* empty clears it */
++        printf("@voice.fish.key %s\n", ok ? (key[0] ? "saved" : "cleared") : "error");
++        fflush(stdout);
++        memset(line + 15, 0, strlen(key));           /* don't leave it on the line */
++        return true;
++    }
++    if (!strcmp(line, "voice.fish.key")) {
++        char key[MUSE_FISH_KEY_MAX + 1];
++        printf("@voice.fish.key %s\n", muse_settings_fish_key(key) ? "set" : "unset");
++        memset(key, 0, sizeof(key));
++        fflush(stdout);
++        return true;
++    }
++    if (!strncmp(line, "voice.fish.ref=", 15)) {
++        const char *ref = line + 15;
++        bool ok = muse_settings_set_fish_ref(ref);   /* empty clears it */
++        printf("@voice.fish.ref %s\n", ok ? (ref[0] ? "saved" : "cleared") : "error");
++        fflush(stdout);
++        memset(line + 15, 0, strlen(ref));
++        return true;
++    }
++    if (!strcmp(line, "voice.fish.ref")) {
++        char ref[MUSE_FISH_KEY_MAX + 1];
++        printf("@voice.fish.ref %s\n", muse_settings_fish_ref(ref) ? "set" : "unset");
++        memset(ref, 0, sizeof(ref));
++        fflush(stdout);
++        return true;
++    }
++#endif
+ #if CONFIG_MUSE_HATCH
+     if (whole && muse_options_console(line)) {
+         muse_state_poke();
 diff --git a/esp32/components/muse/muse_lang.c b/esp32/components/muse/muse_lang.c
 index 73719f5..6d0ac57 100644
 --- a/esp32/components/muse/muse_lang.c
@@ -1492,6 +1957,82 @@ index 8ecda3f..f735f65 100644
          }
          muse_pass_geom_grid(&s_g, lines, s_prompt_caps);
      }
+diff --git a/esp32/components/muse/muse_settings.c b/esp32/components/muse/muse_settings.c
+index 2f42786..fc2a0fe 100644
+--- a/esp32/components/muse/muse_settings.c
++++ b/esp32/components/muse/muse_settings.c
+@@ -447,6 +447,51 @@ size_t muse_settings_hatch_token_len(void)
+     return n;
+ }
+ 
++#if CONFIG_MUSE_TTS_FISH
++/* Fish Audio secrets, read straight from NVS (not the cached account struct)
++ * so console-set values are visible at once and an owner change never touches
++ * them. Neither is compiled in or logged. */
++#define FISH_KEY_NVS "fish_key"   /* API key: device secret */
++#define FISH_REF_NVS "fish_ref"   /* cloned-voice reference_id: personal id */
++static bool fish_get(const char *nvs_key, char *out, size_t cap)
++{
++    if (!s_nvs) return false;
++    size_t n = cap;
++    esp_err_t err = nvs_get_str(s_nvs, nvs_key, out, &n);
++    if (err != ESP_OK) { out[0] = '\0'; return false; }
++    return out[0] != '\0';
++}
++static bool fish_set(const char *nvs_key, const char *val)
++{
++    if (!s_nvs) return false;
++    esp_err_t err;
++    if (!val || !val[0]) {
++        err = nvs_erase_key(s_nvs, nvs_key);
++    } else {
++        if (strlen(val) > MUSE_FISH_KEY_MAX) return false;
++        err = nvs_set_str(s_nvs, nvs_key, val);
++    }
++    if (err == ESP_OK || err == ESP_ERR_NVS_NOT_FOUND) err = nvs_commit(s_nvs);
++    return err == ESP_OK;
++}
++bool muse_settings_fish_key(char out[MUSE_FISH_KEY_MAX + 1])
++{
++    return fish_get(FISH_KEY_NVS, out, MUSE_FISH_KEY_MAX + 1);
++}
++bool muse_settings_set_fish_key(const char *key)
++{
++    return fish_set(FISH_KEY_NVS, key);
++}
++bool muse_settings_fish_ref(char out[MUSE_FISH_KEY_MAX + 1])
++{
++    return fish_get(FISH_REF_NVS, out, MUSE_FISH_KEY_MAX + 1);
++}
++bool muse_settings_set_fish_ref(const char *ref)
++{
++    return fish_set(FISH_REF_NVS, ref);
++}
++#endif
++
+ /* Valid before muse_settings_init() and in a boot that never runs it: the store is read through a read-only
+  * handle of its own. Only the store saying there's nothing (no namespace yet, or no token) is "no token"; any
+  * other error counts as one. */
+diff --git a/esp32/components/muse/muse_settings.h b/esp32/components/muse/muse_settings.h
+index 52a3e45..f976fae 100644
+--- a/esp32/components/muse/muse_settings.h
++++ b/esp32/components/muse/muse_settings.h
+@@ -221,3 +221,15 @@ bool muse_settings_set_hatch_host(const char *host);
+ void muse_settings_set_hatch_vm(const char *vm);
+ /* append=true adds to the stored token (for chunked BLE writes). */
+ esp_err_t muse_settings_set_hatch_token(const char *token, bool append);
++
++#if CONFIG_MUSE_TTS_FISH
++/* Fish Audio API key for the cloned-voice TTS (Agent Hughes). Stored in NVS
++ * only, never compiled in or logged. Empty string clears it. The key is a
++ * device secret and is deliberately NOT tied to the Muse owner: switching
++ * Muse accounts does not drop a voice the owner paid for. */
++#define MUSE_FISH_KEY_MAX 255
++bool muse_settings_fish_key(char out[MUSE_FISH_KEY_MAX + 1]);
++bool muse_settings_set_fish_key(const char *key);
++bool muse_settings_fish_ref(char out[MUSE_FISH_KEY_MAX + 1]);
++bool muse_settings_set_fish_ref(const char *ref);
++#endif
 diff --git a/esp32/components/muse/muse_settings_ui.c b/esp32/components/muse/muse_settings_ui.c
 index b5a9d44..b42fe0f 100644
 --- a/esp32/components/muse/muse_settings_ui.c
@@ -1797,6 +2338,35 @@ index 8edc5aa..903f0da 100644
  #   MUSE_CJK=1 tools/muse/board.sh build|flash <board>
  CONFIG_MUSE_CJK_FONT=y
 +CONFIG_MUSE_UI_LANG_ZH=y
+diff --git a/esp32/devices/sdkconfig.muse-waveshare-s3-175c-zh-misans b/esp32/devices/sdkconfig.muse-waveshare-s3-175c-zh-misans
+new file mode 100644
+index 0000000..6a12ff3
+--- /dev/null
++++ b/esp32/devices/sdkconfig.muse-waveshare-s3-175c-zh-misans
+@@ -0,0 +1,11 @@
++CONFIG_MUSE_CJK_FONT_MISANS=y
++CONFIG_MUSE_UI_LANG_ZH=y
++CONFIG_MUSE_AVATAR_SYNC=y
++CONFIG_MUSE_AVATAR_ANIMATIONS=y
++CONFIG_MUSE_AVATAR_CAROUSEL=y
++CONFIG_MUSE_AVATAR_CAROUSEL_S=20
++CONFIG_MUSE_TTS_FROM_CLOUD=y
++CONFIG_MUSE_TTS_FISH=y
++CONFIG_MUSE_REALTIME_VOICE=y
++CONFIG_MUSE_REALTIME_VOICE_GREETING=y
++CONFIG_MUSE_VOICE_SOFTWARE_AEC=y
+diff --git a/esp32/devices/sdkconfig.muse-waveshare-s3-175c-zh-noto b/esp32/devices/sdkconfig.muse-waveshare-s3-175c-zh-noto
+new file mode 100644
+index 0000000..2727131
+--- /dev/null
++++ b/esp32/devices/sdkconfig.muse-waveshare-s3-175c-zh-noto
+@@ -0,0 +1,6 @@
++# 1.75C Chinese UI full build, using the Noto (Source Han Sans) CJK subset.
++# Loaded after devices/sdkconfig.muse-waveshare-s3-175c.
++# Noto: GB2312 6763 glyphs, anti-aliased, ~910 KB — sharper than Unifont and
++# the font the previous all-tofu attempt did not use.
++CONFIG_MUSE_CJK_FONT_NOTO=y
++CONFIG_MUSE_UI_LANG_ZH=y
 diff --git a/esp32/main/avatar_identity.c b/esp32/main/avatar_identity.c
 index 327e3bf..d20e456 100644
 --- a/esp32/main/avatar_identity.c
@@ -2059,6 +2629,96 @@ index d61d1fb..62cef72 100644
 +
  if __name__ == "__main__":
      unittest.main()
+diff --git a/esp32/tools/muse/gen_cjk_misans_font.sh b/esp32/tools/muse/gen_cjk_misans_font.sh
+new file mode 100755
+index 0000000..5035889
+--- /dev/null
++++ b/esp32/tools/muse/gen_cjk_misans_font.sh
+@@ -0,0 +1,84 @@
++#!/bin/sh
++# Copyright (c) Meta Platforms, Inc. and affiliates.
++#
++# Licensed under the Apache License, Version 2.0 (the "License");
++# you may not use this file except in compliance with the License.
++# You may obtain a copy of the License at
++#
++#     http://www.apache.org/licenses/LICENSE-2.0
++#
++# Unless required by applicable law or agreed to in writing, software
++# distributed under the License is distributed on an "AS IS" BASIS,
++# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++# See the License for the specific language governing permissions and
++# limitations under the License.
++
++# Regenerates components/muse/fonts/muse_font_misans_16.c: MiSans Medium at
++# 16 px, 4 bpp, for CJK punctuation, the 6763 hanzi of GB2312, the fullwidth
++# forms and every CJK codepoint used by muse_lang.c. Needs curl, unzip,
++# shasum, python3 and npx. Set MISANS_ZIP to reuse an already downloaded
++# official MiSans.zip instead of fetching it again.
++set -eu
++
++HERE="$(cd "$(dirname "$0")/../.." && pwd)"
++OUT="$HERE/components/muse/fonts/muse_font_misans_16.c"
++TMP="$(mktemp -d)"
++trap 'rm -rf "$TMP"' EXIT
++
++# MiSans Global, official Xiaomi download (hyperos.mi.com/font/zh/download/).
++ZIP_SHA256=b6aa1fc827035922612df8edf36e5609bca1c5441e25cd57572204569b7b81d9
++OTF_SHA256=f9239c75fa0a661b788916250c6d4ad0d52d8a643f1ce2a9142f6588d4d2cb64
++ZIP_URL=https://hyperos.mi.com/font-download/MiSans.zip
++
++if [ -n "${MISANS_ZIP:-}" ]; then
++    ZIP="$MISANS_ZIP"
++else
++    ZIP="$TMP/MiSans.zip"
++    curl -fsSL -o "$ZIP" "$ZIP_URL"
++fi
++echo "$ZIP_SHA256  $ZIP" | shasum -a 256 -c - >/dev/null || {
++    echo "MiSans.zip: SHA-256 is not $ZIP_SHA256; not writing $OUT" >&2
++    exit 1
++}
++unzip -p "$ZIP" "MiSans/otf/MiSans-Medium.otf" > "$TMP/misans.otf"
++echo "$OTF_SHA256  $TMP/misans.otf" | shasum -a 256 -c - >/dev/null || {
++    echo "MiSans-Medium.otf: SHA-256 is not $OTF_SHA256; not writing $OUT" >&2
++    exit 1
++}
++
++# GB2312's hanzi plus every CJK/fullwidth character that appears in the UI
++# language table, so no translated label can fall back to a missing glyph.
++HANZI=$(python3 - "$HERE/components/muse/muse_lang.c" <<'PY'
++import sys
++cps = set()
++for hi in range(0xB0, 0xF8):
++    for lo in range(0xA1, 0xFF):
++        try:
++            cps.add(ord(bytes([hi, lo]).decode("gb2312")))
++        except UnicodeDecodeError:
++            pass
++with open(sys.argv[1], encoding="utf-8") as f:
++    for ch in f.read():
++        cp = ord(ch)
++        if 0x3000 <= cp <= 0x30FF or 0xFF00 <= cp <= 0xFFEF or 0x3400 <= cp <= 0x9FFF:
++            cps.add(cp)
++print(",".join(hex(c) for c in sorted(cps)))
++PY
++)
++npx -y lv_font_conv@1.5.3 --font "$TMP/misans.otf" --size 16 --bpp 4 \
++    --format lvgl --lv-font-name muse_font_misans_16 --no-compress \
++    -r 0x3000-0x30FF -r 0xFF00-0xFFEF -r "$HANZI" -o "$TMP/font.c"
++# Xiaomi's notice, above lv_font_conv's own header.
++{ cat <<'EOF'
++/*
++ * MiSans Medium from MiSans Global (https://hyperos.mi.com/font/zh/), an
++ * unaltered subset converted for LVGL by tools/muse/gen_cjk_misans_font.sh.
++ * Copyright © 2020-2025 Beijing Xiaomi Mobile Software Co.,Ltd.
++ * All Rights Reserved.
++ * Licensed under the MiSans Font Intellectual Property License Agreement;
++ * see LICENSE-misans.txt.
++ */
++
++EOF
++  sed -e 's|#include "lvgl/lvgl.h"|#include "lvgl.h"|' -e "s|$TMP/||g" "$TMP/font.c"; } > "$OUT"
++echo "wrote $OUT"
 diff --git a/web-flasher/i18n.js b/web-flasher/i18n.js
 index 906bf52..29a04c9 100644
 --- a/web-flasher/i18n.js
