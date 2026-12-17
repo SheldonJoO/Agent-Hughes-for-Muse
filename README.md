@@ -37,6 +37,7 @@
 | 个人形象不同步 | ✅ 同步 Muse App 的个人头像 |
 | 形象动画实验开关默认不开 | ✅ 同步 5 段黑底动画，待机 20s 轮播 |
 | 云端换形象后动画卡死 | ✅ 移植上游恢复机制，通话结束自动恢复动画 |
+| 开实时通话后动画饿死 | ✅ 修复 PSRAM 内存准入地板（详见 [06](docs/06-动画内存准入修复.md)），画质不降 |
 | 大陆连不上 Muse | 📖 官方已有代理入口，配置方法见 [04-代理配置方法](docs/04-代理配置方法.md) |
 
 ## 硬件
@@ -57,7 +58,8 @@ Agent-Hughes-for-Muse/
 │   ├── 02-中文固件改造.md           中文 UI / MiSans / 云端 TTS 改造点
 │   ├── 03-动画动态调整过程.md       白底→黑底、卡死、画质问题的完整排障时间线
 │   ├── 04-代理配置方法.md           大陆 HTTP CONNECT / SOCKS5 代理配置与补洞
-│   └── 05-构建与烧录.md             从零编译、打补丁、烧录步骤
+│   ├── 05-构建与烧录.md             从零编译、打补丁、烧录步骤
+│   └── 06-动画内存准入修复.md       实时通话饿死动画的诊断与修复（RESERVE 门槛）
 ├── patches/
 │   └── agent-hughes.patch           全部源码改动（基于上游 8e5cc11）
 ├── configs/
@@ -68,7 +70,7 @@ Agent-Hughes-for-Muse/
 ├── firmware/
 │   └── muse-gadget-*.bin            可直接烧录的中文固件（已脱敏，无 SDK token）
 └── assets/
-    ├── avatar-pack-hq.mav           192×192 黑底个人形象动画包（idle+waking）
+    ├── avatar-pack-hq.mav           192×192 黑底个人形象动画包（5 段）
     ├── idle.mp4 / waking.mp4        动画原始片段
     └── avatar-preview-black.png     屏幕实拍预览（黑底、清晰）
 ```
