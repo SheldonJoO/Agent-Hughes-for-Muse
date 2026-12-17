@@ -1,0 +1,2356 @@
+diff --git a/esp32/components/muse/CMakeLists.txt b/esp32/components/muse/CMakeLists.txt
+index fcf864a..014ec12 100644
+--- a/esp32/components/muse/CMakeLists.txt
++++ b/esp32/components/muse/CMakeLists.txt
+@@ -127,7 +127,9 @@ if(CONFIG_MUSE_ENABLED)
+         list(APPEND srcs "muse_chat_link.c")   # text replies over Link's session
+     endif()
+     list(APPEND srcs "muse_chat_text.c")
+-    if(CONFIG_MUSE_CJK_FONT_NOTO)
++    if(CONFIG_MUSE_CJK_FONT_MISANS)
++        list(APPEND srcs "fonts/muse_font_misans_16.c")   # captions' CJK fallback
++    elseif(CONFIG_MUSE_CJK_FONT_NOTO)
+         list(APPEND srcs "fonts/muse_font_cjk_noto_16.c")   # captions' CJK fallback
+     elseif(CONFIG_MUSE_CJK_FONT)
+         list(APPEND srcs "fonts/muse_font_cjk_16.c")
+diff --git a/esp32/components/muse/Kconfig b/esp32/components/muse/Kconfig
+index 75e2100..f900b1c 100644
+--- a/esp32/components/muse/Kconfig
++++ b/esp32/components/muse/Kconfig
+@@ -566,6 +566,19 @@ menu "Muse"
+             and the subtitles' capabilities say Latin-1 only, so a client
+             sends no CJK.
+ 
++    config MUSE_CJK_FONT_MISANS
++        bool "Draw CJK text with Xiaomi MiSans instead of Unifont"
++        depends on MUSE_CJK_FONT && !MUSE_UI_FREEINK
++        default n
++        help
++            Anti-aliased MiSans Medium at 16 px in place of Unifont's 1-bit
++            bitmaps, for captions and for Chinese UI labels. Covers the
++            6763 hanzi of GB2312 plus every CJK character used by the UI
++            language tables, and the CJK punctuation and fullwidth forms.
++            No Hangul: Korean shows as boxes. MiSans is free for commercial
++            use and may be embedded, provided its copyright notice and
++            license accompany the software; see fonts/LICENSE-misans.txt.
++
+     config MUSE_CJK_FONT_NOTO
+         bool "Draw CJK captions with Noto Sans SC instead of Unifont"
+         depends on MUSE_CJK_FONT && !MUSE_UI_FREEINK
+@@ -577,6 +590,19 @@ menu "Muse"
+             rarer characters and Korean show as boxes. Takes about 910 KB of
+             flash, against about 1.2 MB. E-paper boards draw Unifont only.
+ 
++    config MUSE_TTS_FROM_CLOUD
++        bool "Speak held-talk replies with Muse's cloud TTS"
++        depends on MUSE_ENABLED && !MUSE_UI_FREEINK && !MUSE_BOARD_WXM_WG1200
++        default n
++        help
++            Ask Muse for a voice-modality reply to held talk notes and stream
++            the MP3 from its /voice/tts-stream endpoint through the existing
++            Noise session into the speaker, captions following along. Uses no
++            external TTS key, certificate or proxy: it reuses the chat
++            connection. Needs an account whose voice modality is enabled; if
++            the stream fails the reply falls back to silent captions. Turn off
++            to restore text-only replies.
++
+     config MUSE_LATIN_FONT
+         bool "Show Vietnamese and other accented letters in captions"
+         depends on MUSE_ENABLED && !MUSE_UI_FREEINK
+@@ -629,7 +655,7 @@ menu "Muse"
+             language you speak to it, and the serial console stays in
+             English for the tools that read it. The button menu and the
+             pairing card are translated; the touch boards' settings pages
+-            are in Brazilian Portuguese only.
++            are in Brazilian Portuguese and Simplified Chinese only.
+ 
+         config MUSE_UI_LANG_EN
+             bool "English"
+@@ -644,6 +670,15 @@ menu "Muse"
+             help
+                 Also translates the touch boards' settings pages and the
+                 latest-reply page.
++
++        config MUSE_UI_LANG_ZH
++            bool "Chinese (简体中文)"
++            select MUSE_CJK_FONT
++            help
++                Simplified Chinese for the state label, captions, button
++                menu, pairing card, latest-reply page and the touch boards'
++                settings pages. Needs the 16 px CJK font, which the Montserrat
++                menu and settings text also falls back on.
+     endchoice
+ 
+     choice MUSE_JC3248W535_MIC
+diff --git a/esp32/components/muse/muse_app_view.c b/esp32/components/muse/muse_app_view.c
+index 16af64a..3e7ea76 100644
+--- a/esp32/components/muse/muse_app_view.c
++++ b/esp32/components/muse/muse_app_view.c
+@@ -23,6 +23,7 @@
+ #include "esp_timer.h"
+ #include "lvgl.h"
+ #include "muse_board.h"
++#include "muse_lang.h"
+ #include "muse_link.h"
+ #include "muse_local_press.h"
+ #include "muse_state.h"
+@@ -185,7 +186,9 @@ bool muse_app_view_open(const muse_app_view_cbs_t *cbs)
+         if (label) {
+             lv_obj_set_size(s_close, 64, 34);
+             lv_obj_align(s_close, LV_ALIGN_TOP_MID, 0, 8);
+-            lv_label_set_text(label, "Close");
++            const char *close = muse_lang_menu("Close");
++            lv_label_set_text(label, close);
++            lv_obj_set_style_text_font(label, muse_lang_label_font(close, lv_obj_get_style_text_font(label, 0)), 0);
+             lv_obj_center(label);
+             lv_obj_add_event_cb(s_close, on_close_click, LV_EVENT_CLICKED, NULL);
+         } else {
+diff --git a/esp32/components/muse/muse_audio.c b/esp32/components/muse/muse_audio.c
+index 5f3e699..cba20e1 100644
+--- a/esp32/components/muse/muse_audio.c
++++ b/esp32/components/muse/muse_audio.c
+@@ -207,6 +207,8 @@ static esp_err_t open_codecs(void)
+         return ESP_ERR_NO_MEM;
+     }
+     ESP_RETURN_ON_FALSE(esp_codec_dev_open(s_spk, &fs) == ESP_CODEC_DEV_OK, ESP_FAIL, TAG, "open speaker");
++    /* Temporary: confirm the rate the speaker codec was actually opened with. */
++    ESP_LOGI(TAG, "codec open: spk %d Hz, %d ch, %d-bit", fs.sample_rate, fs.channel, fs.bits_per_sample);
+     if (s_mic) {
+         if (esp_codec_dev_open(s_mic, &fs) != ESP_CODEC_DEV_OK) {
+             esp_codec_dev_close(s_spk);
+diff --git a/esp32/components/muse/muse_avatar_motion.c b/esp32/components/muse/muse_avatar_motion.c
+index 531b5a7..6447835 100644
+--- a/esp32/components/muse/muse_avatar_motion.c
++++ b/esp32/components/muse/muse_avatar_motion.c
+@@ -14,6 +14,9 @@
+ #include "muse_vstream.h"
+ #include "muse_state.h"
+ #include "muse_voice.h"
++#if CONFIG_MUSE_VIDEO
++#include "muse_video.h"
++#endif
+ #include "esp_heap_caps.h"
+ #include "esp_timer.h"
+ #include "freertos/FreeRTOS.h"
+@@ -21,6 +24,7 @@
+ #include "freertos/timers.h"
+ #include "freertos/idf_additions.h"
+ #include <stdatomic.h>
++#include <stdint.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
+@@ -29,7 +33,25 @@
+ 
+ #define PACK_FILE "/files/.muse-avatar-v1/motion.dat"
+ #define PACK_TMP "/files/.muse-avatar-v1/motion.tmp"
+-#define RESERVE (1024*1024)
++/* PSRAM left free for the rest of the firmware. Online with the wake word, the
++ * Waveshare 1.75C idles at 1.07-1.39 MB free: a 1 MiB reserve plus the decoder's
++ * old fixed 768 KiB margin never fit there, so clips played only in the seconds
++ * after boot. */
++#define RESERVE (512*1024)
++/* How long a pause keeps the decoder and pack: briefly for a trip to Settings,
++ * longer during a voice call, whose listening and speaking pauses come between
++ * short working turns that reloading the pack from flash would miss. */
++#define HOLD_US 5000000
++#define CALL_HOLD_US 60000000
++#define MOTION_STACK_BYTES 6144
++#if CONFIG_MUSE_BOARD_WAVESHARE_S3_18
++/* An online S3-18 can resume with 54 KiB of internal SRAM. Budget the
++ * worker stack and 2 KiB of overhead before starting it. By the time we
++ * open the decoder those allocations already count against free SRAM. */
++#define MOTION_SRAM_MIN (40*1024)
++#else
++#define MOTION_SRAM_MIN (48*1024)
++#endif
+ typedef struct { muse_avatar_image_t view; unsigned refs; int clip; unsigned epoch; } frame_t;
+ static portMUX_TYPE s_guard=portMUX_INITIALIZER_UNLOCKED;
+ static uint8_t s_source[32],s_binding[32];
+@@ -37,6 +59,9 @@ static bool s_bound;
+ static unsigned s_epoch=1;
+ static frame_t *s_frame;
+ static atomic_bool s_enabled=true,s_running,s_failed,s_installing;
++static atomic_uint s_yields;
++static atomic_size_t s_held;   /* what the worker holds that a yield frees: pack, scratch, decoder */
++static atomic_size_t s_pending;   /* a frame made and waiting for its time, not yet on show */
+ static atomic_int s_want=-1;
+ static atomic_uint s_preview;
+ static atomic_int_fast64_t s_preview_until;
+@@ -58,6 +83,14 @@ static TimerHandle_t s_upload_timer;
+ static int64_t s_upload_deadline;
+ static void upload_lock(void) {while(atomic_flag_test_and_set(&s_upload_guard))vTaskDelay(1);}
+ static void upload_unlock(void) {atomic_flag_clear(&s_upload_guard);}
++/* A video view hides the avatar and needs its room at once: no hold for it. */
++static bool video_open(void) {
++#if CONFIG_MUSE_VIDEO
++    return muse_video_is_open();
++#else
++    return false;
++#endif
++}
+ static bool voice_busy(void) {
+     muse_mode_t mode=muse_state_mode(NULL);
+     return muse_voice_in_call() || mode==MUSE_MODE_LISTENING || mode==MUSE_MODE_SPEAKING || mode==MUSE_MODE_THINKING;
+@@ -106,7 +139,41 @@ void muse_avatar_motion_bind(const uint8_t source[32],const uint8_t binding[32])
+     if(old)release_frame(&old->view);
+ }
+ void muse_avatar_motion_enable(bool enabled) { atomic_store(&s_enabled,enabled); if(!enabled) {atomic_store(&s_want,-1);publish(NULL);} else {atomic_store(&s_failed,false);atomic_store(&s_retry_after,0);} }
+-static uint8_t *load_pack(const uint8_t source[32],const uint8_t binding[32],muse_avatar_pack_t *p) {
++bool muse_avatar_motion_yield(bool yield) {
++    /* Counted: the identity probe and the sync worker can overlap, and one
++     * finishing must not restart playback under the other. */
++    if(!yield) {
++        unsigned held=atomic_load(&s_yields);
++        while(held && !atomic_compare_exchange_weak(&s_yields,&held,held-1)) {}
++        return true;
++    }
++    atomic_fetch_add(&s_yields,1);
++    /* The worker checks between pictures and in its pauses; a decode in
++     * flight finishes first. Bounded: sync proceeds either way. */
++    for(int i=0;i<300 && atomic_load(&s_running);i++) vTaskDelay(pdMS_TO_TICKS(10));
++    return !atomic_load(&s_running);
++}
++bool muse_avatar_motion_playing(void) { return atomic_load(&s_running); }
++bool muse_avatar_motion_drop_frame(void) {
++    /* Only while a yield holds the worker off: running, it would publish its
++     * next picture at once. */
++    if(!atomic_load(&s_yields) || atomic_load(&s_running)) return false;
++    portENTER_CRITICAL(&s_guard);bool had=s_frame!=NULL;portEXIT_CRITICAL(&s_guard);
++    if(had)publish(NULL);
++    return had;
++}
++bool muse_avatar_motion_frees(size_t need) {
++    size_t free=heap_caps_get_free_size(MALLOC_CAP_SPIRAM),frame=0;
++    portENTER_CRITICAL(&s_guard);
++    if(s_frame)frame=sizeof(frame_t)+(size_t)s_frame->view.data.width*s_frame->view.data.height*2;
++    portEXIT_CRITICAL(&s_guard);
++    size_t held=atomic_load(&s_running)?atomic_load(&s_held)+atomic_load(&s_pending):0;
++    return free<need && free+held+frame>=need;
++}
++/* no_room: a pack that may be good found too little memory free to load (tried
++ * again later), not a missing, foreign or damaged one. */
++static uint8_t *load_pack(const uint8_t source[32],const uint8_t binding[32],muse_avatar_pack_t *p,bool *no_room) {
++    *no_room=false;
+ #if defined(MUSE_AVATAR_BUILTIN_PACK)
+     /* A development pack built into the app (MUSE_AVATAR_ANIMATIONS_PACK).
+      * It has no paired-VM binding and plays whatever the current avatar, so
+@@ -116,10 +183,10 @@ static uint8_t *load_pack(const uint8_t source[32],const uint8_t binding[32],mus
+     extern const uint8_t pack_end[] asm("_binary_avatar_motion_mav_end");
+     size_t size=(size_t)(pack_end-pack_start);
+     (void)source;(void)binding;
+-    uint8_t *data=size>96 && size<=MUSE_AVATAR_PACK_MAX &&
+-        heap_caps_get_free_size(MALLOC_CAP_SPIRAM)>size+RESERVE?
++    bool fits=size>96 && size<=MUSE_AVATAR_PACK_MAX;
++    uint8_t *data=fits && heap_caps_get_free_size(MALLOC_CAP_SPIRAM)>size+RESERVE?
+         heap_caps_malloc(size,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT):NULL;
+-    if(!data) return NULL;
++    if(!data) {*no_room=fits;return NULL;}
+     memcpy(data,pack_start,size);
+     if(!muse_avatar_pack_parse(data,size,data+28,p)) {heap_caps_free(data);return NULL;}
+     return data;
+@@ -133,6 +200,7 @@ static uint8_t *load_pack(const uint8_t source[32],const uint8_t binding[32],mus
+     if(ok) ok=fread(stored_binding,1,32,f)==32 && !memcmp(stored_binding,binding,32);
+     uint8_t *data=ok && heap_caps_get_free_size(MALLOC_CAP_SPIRAM)>size+RESERVE?
+         heap_caps_malloc(size,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT):NULL;
++    *no_room=ok && !data;
+     ok=data && fread(data,1,size,f)==size && !ferror(f);
+     fclose(f);
+     if(ok) ok=muse_avatar_pack_parse(data,size,source,p);
+@@ -140,16 +208,44 @@ static uint8_t *load_pack(const uint8_t source[32],const uint8_t binding[32],mus
+     return data;
+ #endif
+ }
++/* What starting a decoder for a clip still has to allocate, on top of what is
++ * already held: the decoder itself by muse_vdec's own accounting (its
++ * pictures, macroblock storage and fixed state, from the clip's first access
++ * unit when its sequence parameter set reads, else the most a decoder for
++ * this size may take), the RGB565 frames still to come (the published one
++ * and the next, or only the next when a same-size frame is already
++ * published), and the scratch copy of an access unit when not already held.
++ * Budgeting the held scratch and frame again is what froze a clip after one
++ * loop near the threshold: closing the decoder at the loop end freed less
++ * than the recheck demanded. */
++static size_t decoder_bytes(const muse_avatar_pack_t *pack,int clip,bool scratch_held,size_t *dec_out) {
++    const uint8_t *data;uint32_t size,cursor=0;size_t dec=0;
++    if(muse_avatar_pack_frame(pack,(unsigned)clip,&cursor,&data,&size)) {
++        muse_vdec_needs_t needs;
++        if(muse_vdec_sps_needs(data,size,&needs)==MUSE_VDEC_SPS_READ) dec=needs.bytes;
++    }
++    if(!dec) dec=muse_vdec_max_bytes(pack->width,pack->height,1);
++    if(dec>SIZE_MAX/2) return SIZE_MAX; /* muse_vdec_max_bytes fails closed */
++    *dec_out=dec;
++    portENTER_CRITICAL(&s_guard);
++    bool frame_held=s_frame && s_frame->view.data.width==pack->width && s_frame->view.data.height==pack->height;
++    portEXIT_CRITICAL(&s_guard);
++    size_t frames=frame_held?1:2;
++    return dec+frames*((size_t)pack->width*pack->height*2+sizeof(frame_t))+
++        (scratch_held?0:MUSE_AVATAR_FRAME_MAX);
++}
+ static uint16_t rgb(int y,int u,int v) {
+     int c=298*(y-16),r=(c+409*(v-128)+128)>>8,g=(c-100*(u-128)-208*(v-128)+128)>>8,b=(c+516*(u-128)+128)>>8;
+     r=r<0?0:r>255?255:r;g=g<0?0:g>255?255:g;b=b<0?0:b>255?255:b;
+     return (uint16_t)(((r&248)<<8)|((g&252)<<3)|(b>>3));
+ }
+-static frame_t *make_frame(const muse_pic_t *pic,int w,int h,int clip,unsigned epoch) {
++/* no_room: the picture was good but its frame's memory wasn't there (tried again later). */
++static frame_t *make_frame(const muse_pic_t *pic,int w,int h,int clip,unsigned epoch,bool *no_room) {
++    *no_room=false;
+     if(!pic->y || !pic->u || !pic->v || pic->w!=w || pic->h!=h || pic->y_stride<w || pic->c_stride<w/2) return NULL;
+     frame_t *f=heap_caps_calloc(1,sizeof(*f),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+     uint16_t *pixels=f?heap_caps_malloc((size_t)w*h*2,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT):NULL;
+-    if(!pixels) {heap_caps_free(f);return NULL;}
++    if(!pixels) {heap_caps_free(f);*no_room=true;return NULL;}
+     for(int y=0;y<h;y++) for(int x=0;x<w;x++)
+         pixels[(size_t)y*w+x]=rgb(pic->y[(size_t)y*pic->y_stride+x],pic->u[(size_t)(y/2)*pic->c_stride+x/2],pic->v[(size_t)(y/2)*pic->c_stride+x/2]);
+     f->view=(muse_avatar_image_t){.data={pixels,w,h},.revision=++s_revision,.release=release_frame};
+@@ -160,17 +256,23 @@ static void run(void *arg) {
+     uint8_t source[32],binding[32];unsigned epoch=0;
+     muse_avatar_pack_t pack={0};uint8_t *bytes=NULL,*scratch=NULL;
+     muse_vdec_t *dec=NULL;int clip=-1;uint32_t cursor=0,frame=0;
+-    int64_t due=0,paused_since=0;
+-    bool idle_stop=false;
++    int64_t due=0,paused_since=0,last_pub=0,admission_since=0;
++    bool idle_stop=false,yielded=false,admission_failed=false;
+     for(;;) {
+         unsigned wanted_epoch;bool bound=keys(source,binding,&wanted_epoch);
++        if(atomic_load(&s_yields)) {yielded=true;break;}
+         if(!bound || !atomic_load(&s_enabled) || muse_avatar_source()!=MUSE_AVATAR_PERSONAL) break;
+         if(wanted_epoch!=epoch) {
+             muse_vdec_close(dec);dec=NULL;heap_caps_free(bytes);bytes=NULL;clip=-1;
+             atomic_store(&s_loaded,0);atomic_store(&s_allocated,0);epoch=wanted_epoch;
+-            bytes=load_pack(source,binding,&pack);
+-            if(!bytes) {atomic_store(&s_failed,true);break;}
++            bool no_room;
++            bytes=load_pack(source,binding,&pack,&no_room);
++            /* Too little room is for now (a voice note's recording, a video): tried again later, as a decoder
++             * that can't start is. A pack that isn't there or isn't good stays failed. */
++            if(!bytes) {if(no_room)admission_failed=true;else atomic_store(&s_failed,true);break;}
+             atomic_store(&s_coverage,pack.coverage);atomic_store(&s_loaded,(unsigned)pack.size);
++            atomic_store(&s_held,pack.size+(scratch?MUSE_AVATAR_FRAME_MAX:0));
++            if(atomic_load(&s_yields)) {yielded=true;break;}   /* asked for during the load */
+         }
+         int want=atomic_load(&s_want);
+         int64_t now=esp_timer_get_time();
+@@ -178,10 +280,11 @@ static void run(void *arg) {
+         bool paused=muse_state_asleep() || now-atomic_load(&s_last_ui)>200000 || want<0 ||
+                     mode==MUSE_MODE_LISTENING || mode==MUSE_MODE_SPEAKING || mode==MUSE_MODE_OFF || atomic_load(&s_installing);
+         if(paused) {
++            admission_since=0;
+             if(!paused_since)paused_since=now;
+             /* Freeze in place during a short trip to Settings. Retain the
+              * decoder cursor, and do not expose the different still image. */
+-            if(now-paused_since>5000000 || muse_state_asleep()) {idle_stop=true;break;}
++            if(now-paused_since>(muse_voice_in_call()?CALL_HOLD_US:HOLD_US) || muse_state_asleep() || video_open()) {idle_stop=true;break;}
+             vTaskDelay(pdMS_TO_TICKS(40));continue;
+         }
+         if(paused_since)due=now;
+@@ -190,13 +293,28 @@ static void run(void *arg) {
+         if(want!=clip || !dec) {
+             bool different=want!=clip;
+             muse_vdec_close(dec);dec=NULL;
+-            if(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)<RESERVE+768*1024 ||
+-               heap_caps_get_free_size(MUSE_SIMD_CAPS)<48*1024) break;
++            atomic_store(&s_held,pack.size+(scratch?MUSE_AVATAR_FRAME_MAX:0));
++            size_t free_psram=heap_caps_get_free_size(MALLOC_CAP_SPIRAM),dec_need=0;
++            if(free_psram<RESERVE || decoder_bytes(&pack,want,scratch!=NULL,&dec_need)>free_psram-RESERVE ||
++               heap_caps_get_free_size(MUSE_SIMD_CAPS)<MOTION_SRAM_MIN) {
++                /* Keep the pack and wait briefly for room instead of
++                 * exiting at once: exit reloads the pack from flash, and the
++                 * retained frame keeps the same recheck failing. Still short
++                 * after the wait, release everything and retry in 30 s, not
++                 * every second. A sync yield, a long pause or sleep releases
++                 * everything above sooner. */
++                if(!admission_since)admission_since=now;
++                if(now-admission_since>5000000) {admission_failed=true;break;}
++                vTaskDelay(pdMS_TO_TICKS(1000));continue;
++            }
+             if(!scratch) scratch=heap_caps_malloc(MUSE_AVATAR_FRAME_MAX,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+-            if(!scratch) {atomic_store(&s_failed,true);break;}
++            /* Memory a fragmented heap didn't have, like a decoder that can't start: tried again later. */
++            if(!scratch) {admission_failed=true;break;}
++            admission_since=0;
+             dec=muse_vdec_open(MUSE_VIDEO_CODEC_H264,pack.width,pack.height);
+-            if(!dec) {atomic_store(&s_failed,true);break;}
++            if(!dec) {admission_failed=true;break;}
+             muse_vdec_limit_refs(dec,1);
++            atomic_store(&s_held,pack.size+MUSE_AVATAR_FRAME_MAX+dec_need);
+             clip=want;cursor=0;frame=0;if(different)due=0;
+         }
+         const uint8_t *data;uint32_t size;
+@@ -211,37 +329,62 @@ static void run(void *arg) {
+          * including across loops and CRC validation. */
+         memcpy(scratch,data,size);
+         muse_vdec_result_t result=muse_vdec_decode(dec,scratch,size,&pic);frame++;
+-        if(result!=MUSE_VDEC_PICTURE) {atomic_fetch_add(&s_errors,1);atomic_store(&s_failed,true);break;}
++        if(result!=MUSE_VDEC_PICTURE) {
++            if(muse_vdec_no_memory(dec)) {admission_failed=true;break;}   /* its pictures' memory, for now */
++            atomic_fetch_add(&s_errors,1);atomic_store(&s_failed,true);break;
++        }
+         atomic_fetch_add(&s_decoded,1);
+         int64_t decoded_at=esp_timer_get_time();
+         if(!due)due=decoded_at;
+-        if(decoded_at>due+1000000/pack.fps) {
++        if(decoded_at>due+1000000/pack.fps && decoded_at-last_pub<3*(1000000/pack.fps)) {
+             /* Preserve every H.264 prediction reference, but omit RGB output
+              * for an overdue picture so the clip does not become slow motion. */
+             atomic_fetch_add(&s_skipped,1);due+=1000000/pack.fps;
+             vTaskDelay(pdMS_TO_TICKS(1));continue;
+         }
+-        frame_t *f=make_frame(&pic,pack.width,pack.height,clip,epoch);
+-        if(!f) {atomic_store(&s_failed,true);break;}
++        /* Decoding can't keep up at all (an S3 in a voice call decodes ~11
++         * pictures a second): skipping every overdue picture would show none,
++         * so show this one, at least every third interval, and restart the
++         * timeline here. */
++        if(decoded_at>due+1000000/pack.fps) due=decoded_at;
++        if(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)<RESERVE+(size_t)pack.width*pack.height*2+sizeof(frame_t)) {
++            /* A reader still holds an older frame (a console export pins one
++             * for its whole run), so a new one would cross the floor: keep
++             * decoding the references, and let this picture's slot pass as a
++             * shown one would, so the clip is on time when room comes back. */
++            atomic_fetch_add(&s_skipped,1);
++            while(esp_timer_get_time()<due && current(epoch) && atomic_load(&s_want)==clip && !atomic_load(&s_yields))
++                vTaskDelay(pdMS_TO_TICKS(2));
++            due+=1000000/pack.fps;
++            vTaskDelay(pdMS_TO_TICKS(1));continue;
++        }
++        bool frame_no_room;
++        frame_t *f=make_frame(&pic,pack.width,pack.height,clip,epoch,&frame_no_room);
++        if(!f) {if(frame_no_room)admission_failed=true;else atomic_store(&s_failed,true);break;}
++        atomic_store(&s_pending,sizeof(frame_t)+(size_t)pack.width*pack.height*2);
+         unsigned elapsed=(unsigned)(esp_timer_get_time()-started);
+         atomic_store(&s_dec_us,elapsed);if(elapsed>atomic_load(&s_peak_us)) atomic_store(&s_peak_us,elapsed);
+         /* Keep the source timeline. The next iteration can decode an overdue
+          * reference without converting it, rather than stretching the clip. */
+         if(esp_timer_get_time()>due)atomic_fetch_add(&s_late,1);
+-        while(esp_timer_get_time()<due && current(epoch) && atomic_load(&s_want)==clip)
++        while(esp_timer_get_time()<due && current(epoch) && atomic_load(&s_want)==clip && !atomic_load(&s_yields))
+             vTaskDelay(pdMS_TO_TICKS(2));
+-        if(current(epoch) && atomic_load(&s_want)==clip) {publish(f);atomic_fetch_add(&s_frames,1);}
++        if(current(epoch) && atomic_load(&s_want)==clip) {publish(f);atomic_fetch_add(&s_frames,1);last_pub=esp_timer_get_time();}
+         else release_frame(&f->view);
++        atomic_store(&s_pending,0);
+         due+=1000000/pack.fps;
+         atomic_store(&s_allocated,(unsigned)pack.size+(unsigned)pack.width*pack.height*2);
+         vTaskDelay(pdMS_TO_TICKS(1));
+     }
+     /* Long hidden/voice/sleep pauses release decoding resources but retain one
+      * bounded RGB frame to bridge the next decoder warm-up. */
+-    bool retained=current(epoch);
++    /* A worker started in the tick/yield race exits yielded with epoch still
++     * 0: the published frame is the current binding's, so keep it. */
++    bool retained=current(epoch) || (yielded && !epoch && muse_avatar_personal_allowed());
+     if(!retained)publish(NULL);
+     muse_vdec_close(dec);heap_caps_free(bytes);heap_caps_free(scratch);
+-    atomic_store(&s_loaded,0);atomic_store(&s_allocated,0);atomic_store(&s_retry_after,retained && idle_stop?0:esp_timer_get_time()+1000000);atomic_store(&s_running,false);
++    atomic_store(&s_held,0);
++    atomic_store(&s_loaded,0);atomic_store(&s_allocated,0);atomic_store(&s_retry_after,retained && (idle_stop || yielded)?0:esp_timer_get_time()+(admission_failed?30000000:1000000));atomic_store(&s_running,false);
+     vTaskDeleteWithCaps(NULL);
+ }
+ bool muse_avatar_motion_preview(unsigned clip) {
+@@ -257,14 +400,22 @@ void muse_avatar_motion_tick(const muse_pose_t *pose) {
+     atomic_store(&s_want,clip);atomic_store(&s_last_ui,esp_timer_get_time());
+     if(pose->mode==MUSE_MODE_LISTENING || pose->mode==MUSE_MODE_SPEAKING || pose->mode==MUSE_MODE_OFF || atomic_load(&s_installing))return;
+     portENTER_CRITICAL(&s_guard);bool bound=s_bound;portEXIT_CRITICAL(&s_guard);
+-    if(bound && !atomic_load(&s_failed) && esp_timer_get_time()>=atomic_load(&s_retry_after)) {
++    if(bound && !atomic_load(&s_failed) && !atomic_load(&s_yields) && esp_timer_get_time()>=atomic_load(&s_retry_after)) {
++#if CONFIG_MUSE_BOARD_WAVESHARE_S3_18
++        if(atomic_load(&s_running))return;
++        /* Avoid creating the task and loading the pack when memory is tight. */
++        if(heap_caps_get_free_size(MUSE_SIMD_CAPS)<MOTION_SRAM_MIN+MOTION_STACK_BYTES+2048) {
++            atomic_store(&s_retry_after,esp_timer_get_time()+1000000);
++            return;
++        }
++#endif
+         bool expected=false;
+         if(atomic_compare_exchange_strong(&s_running,&expected,true) &&
+             /* Match the SDK video decoder: core 0 leaves the UI/audio core
+              * free, rather than letting first FPU use pin this task to it,
+              * and the decoder works in this stack, so main SRAM, never LP RAM
+              * (muse_mem.h). */
+-            xTaskCreatePinnedToCoreWithCaps(run,"avatar_motion",6144,NULL,1,NULL,0,MUSE_SIMD_CAPS)!=pdPASS)
++            xTaskCreatePinnedToCoreWithCaps(run,"avatar_motion",MOTION_STACK_BYTES,NULL,1,NULL,0,MUSE_SIMD_CAPS)!=pdPASS)
+             atomic_store(&s_running,false);
+     }
+ }
+@@ -293,6 +444,13 @@ static void upload_expire(TimerHandle_t timer) {
+ }
+ void muse_avatar_motion_install_abort(void) {upload_lock();upload_release();upload_unlock();}
+ bool muse_avatar_motion_install_begin(size_t size) {
++    /* A clip playing holds the room the upload stages in: stop it first (it
++     * stays stopped while installing). */
++    bool yielded=heap_caps_get_free_size(MALLOC_CAP_SPIRAM)<size+RESERVE;
++    if(yielded) {
++        muse_avatar_motion_yield(true);
++        if(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)<size+RESERVE)muse_avatar_motion_drop_frame();   /* and its kept frame */
++    }
+     upload_lock();upload_release();
+     bool ok=size>=64 && size<=MUSE_AVATAR_PACK_MAX && !voice_busy() &&
+         keys(s_upload_source,s_upload_binding,&s_upload_epoch) && muse_avatar_files_mount() &&
+@@ -306,7 +464,9 @@ bool muse_avatar_motion_install_begin(size_t size) {
+         ok=xTimerStart(s_upload_timer,0)==pdPASS;
+     }
+     if(!ok)upload_release();
+-    upload_unlock();return ok;
++    upload_unlock();
++    if(yielded)muse_avatar_motion_yield(false);
++    return ok;
+ }
+ bool muse_avatar_motion_install_chunk(size_t off,const uint8_t *data,size_t size) {
+     upload_lock();
+@@ -314,6 +474,12 @@ bool muse_avatar_motion_install_chunk(size_t off,const uint8_t *data,size_t size
+     if(ok) {memcpy(s_upload+off,data,size);s_upload_offset+=size;s_upload_deadline=esp_timer_get_time()+30000000;}
+     upload_unlock();return ok;
+ }
++/* A new pack or none: the frame kept from the old one can't be shown again,
++ * so it goes now rather than holding room the new pack's clips need. */
++static void new_epoch(void) {
++    portENTER_CRITICAL(&s_guard);s_epoch++;frame_t *old=s_frame;s_frame=NULL;portEXIT_CRITICAL(&s_guard);
++    if(old)release_frame(&old->view);
++}
+ bool muse_avatar_motion_install_commit(void) {
+     upload_lock();
+     muse_avatar_pack_t pack;
+@@ -329,7 +495,7 @@ bool muse_avatar_motion_install_commit(void) {
+     if(!ok) {unlink(PACK_TMP);printf("@avatar_install_error %s\n",reason);fflush(stdout);}
+     upload_release();upload_unlock();
+     if(ok) {
+-        portENTER_CRITICAL(&s_guard);s_epoch++;portEXIT_CRITICAL(&s_guard);
++        new_epoch();
+         atomic_store(&s_failed,false);
+     }
+     return ok;
+@@ -338,6 +504,6 @@ void muse_avatar_motion_clear(void) {
+     /* Upload RAM is owned only by the serial task. Binding invalidation
+      * rejects its next chunk/commit without freeing it on another task. */
+     if(muse_avatar_files_mount()) {unlink(PACK_FILE);unlink(PACK_TMP);}
+-    portENTER_CRITICAL(&s_guard);s_epoch++;portEXIT_CRITICAL(&s_guard);
++    new_epoch();
+     atomic_store(&s_failed,false);atomic_store(&s_coverage,0);
+ }
+diff --git a/esp32/components/muse/muse_avatar_motion.h b/esp32/components/muse/muse_avatar_motion.h
+index d646129..2d1776c 100644
+--- a/esp32/components/muse/muse_avatar_motion.h
++++ b/esp32/components/muse/muse_avatar_motion.h
+@@ -18,6 +18,24 @@ void muse_avatar_motion_tick(const muse_pose_t *pose);
+ const muse_avatar_image_t *muse_avatar_motion_acquire(void);
+ void muse_avatar_motion_bind(const uint8_t source[32],const uint8_t binding[32]);
+ void muse_avatar_motion_enable(bool enabled);
++/* Avatar sync asks the clip worker to release the decoder, pack and scratch
++ * (one RGB frame stays published) so its own 1 MiB-reserve allocations are not
++ * starved by playback holding PSRAM down to the clips' 512 KiB floor. True
++ * waits, bounded, for the worker to stop and blocks restarts until every
++ * true is paired with a false. */
++bool muse_avatar_motion_yield(bool yield);
++/* Whether a clip yielding, and then letting its kept frame go, would leave
++ * need bytes of PSRAM free that aren't free now: a caller that can't fit
++ * otherwise yields only then, so a clip isn't stopped for what still
++ * wouldn't fit. */
++bool muse_avatar_motion_frees(size_t need);
++/* Whether the clip worker is running: holding its stack and the decoder's
++ * small blocks in main SRAM, which a yield gives back. */
++bool muse_avatar_motion_playing(void);
++/* While a yield holds playback off: let go of the frame it kept on screen
++ * (the still shows until playback resumes), for a caller whose attempt that
++ * frame leaves short of room. True if there was one. */
++bool muse_avatar_motion_drop_frame(void);
+ void muse_avatar_motion_status(void);
+ void muse_avatar_motion_seen(uint32_t revision);
+ bool muse_avatar_motion_preview(unsigned clip);
+diff --git a/esp32/components/muse/muse_call.c b/esp32/components/muse/muse_call.c
+index 523d379..c59c2f8 100644
+--- a/esp32/components/muse/muse_call.c
++++ b/esp32/components/muse/muse_call.c
+@@ -20,6 +20,7 @@
+ #include "muse_call.h"
+ #include "muse_call_at.h"
+ #include "muse_subs.h"
++#include "muse_lang.h"
+ 
+ #include <stdatomic.h>
+ #include <stdio.h>
+@@ -1068,7 +1069,7 @@ static void spr_make(bool hint, const char *hint_text)
+     s_spr_hint_text = hint_text;
+     if (hint) {
+         const char *t = hint_text ? hint_text : HINT_TEXT_DEFAULT;
+-        const lv_font_t *f = &lv_font_montserrat_14;
++        const lv_font_t *f = muse_lang_montserrat(&lv_font_montserrat_14);
+         spr_text(f, COLOR_HINT_TEXT, (MUSE_CALL_HINT_X0 + MUSE_CALL_HINT_X1 - lean_text_w(f, t)) / 2,
+                  (MUSE_CALL_HINT_H - lv_font_get_line_height(f)) / 2, t);
+     }
+@@ -1915,7 +1916,8 @@ static void lean_draw(lv_event_t *e)
+         draw_rect(layer, ox + MUSE_CALL_HINT_X0, oy, ox + MUSE_CALL_HINT_X1, oy + MUSE_CALL_HINT_H, 0x000000,
+                   MUSE_CALL_HINT_H / 2);
+         draw_text(layer, ox + MUSE_CALL_HINT_X0, oy, ox + MUSE_CALL_HINT_X1, oy + MUSE_CALL_HINT_H,
+-                  &lv_font_montserrat_14, COLOR_HINT_TEXT, s_hint_text ? s_hint_text : HINT_TEXT_DEFAULT);
++                  muse_lang_montserrat(&lv_font_montserrat_14), COLOR_HINT_TEXT,
++                  s_hint_text ? s_hint_text : HINT_TEXT_DEFAULT);
+     }
+     const int by = oy + MUSE_CALL_BTN_Y, bw = MUSE_CALL_BTN;
+     draw_rect(layer, ox, by, ox + bw, by + bw, COLOR_BUTTON, LV_RADIUS_CIRCLE);
+@@ -2017,7 +2019,9 @@ void muse_call_build(lv_obj_t *face, int top, bool small)
+     s_calling_lbl = lv_label_create(s_calling);
+     lv_obj_set_style_text_font(s_calling_lbl, calling_font(small), 0);
+     lv_obj_set_style_text_color(s_calling_lbl, lv_color_hex(0xf2efff), 0);   /* the text color */
+-    lv_label_set_text(s_calling_lbl, "Calling…");
++    const char *calling = muse_lang_message("Calling…");
++    lv_label_set_text(s_calling_lbl, calling);
++    lv_obj_set_style_text_font(s_calling_lbl, muse_lang_label_font(calling, calling_font(small)), 0);
+     /* The failure reasons are longer than "Calling…": wrap them, centered,
+      * inside the round panel's middle. */
+     lv_obj_set_width(s_calling_lbl, muse_board->width * 7 / 10);
+@@ -2147,15 +2151,15 @@ bool muse_call_tick(void)
+      * "Waiting for phone…" while no app is ready to take the call. */
+     bool calling = calling_screen(phase);
+     if (calling) {
+-        const char *text = phase == MUSE_CALL_ASKED && !muse_call_available() ? "Waiting for phone…"
+-                                                                              : "Calling…";
++        const char *text = phase == MUSE_CALL_ASKED && !muse_call_available() ? muse_lang_message("Waiting for phone…")
++                                                                              : muse_lang_message("Calling…");
+ #if CONFIG_MUSE_VIDEO
+         /* Video that fails says so, never a blank screen. */
+         const char *fail = muse_video_supported() ? muse_video_call_failure() : NULL;
+         if (fail) {
+             text = fail;
+         } else if (phase == MUSE_CALL_LIVE && muse_video_supported() && now_us() - s_live_us >= NO_PICTURE_US) {
+-            text = "No picture from the phone";
++            text = muse_lang_message("No picture from the phone");
+         }
+ #endif
+         if (strcmp(lv_label_get_text(s_calling_lbl), text) != 0) {
+diff --git a/esp32/components/muse/muse_chat_priv.h b/esp32/components/muse/muse_chat_priv.h
+index b84049c..2374fb7 100644
+--- a/esp32/components/muse/muse_chat_priv.h
++++ b/esp32/components/muse/muse_chat_priv.h
+@@ -120,8 +120,15 @@ static inline size_t muse_chat_node_field(char *out, size_t cap, const char *nod
+ 
+ /* A voice note is a POST /chat/stream body: the head (muse_note_head:
+  * {"node_id":..., then NOTE_FIELDS), a base64 WAV, NOTE_TAIL. */
++#if CONFIG_MUSE_TTS_FROM_CLOUD
++/* Ask Muse for a voice-modality reply: its text still streams back for the
++ * captions, and the message id can then fetch the spoken MP3 (start_tts). */
++#define MUSE_NOTE_MODALITY "voice"
++#else
++#define MUSE_NOTE_MODALITY "text"
++#endif
+ #define MUSE_NOTE_FIELDS \
+-    "\"message\":\"\",\"output_modality\":\"text\",\"device\":\"" MUSE_CHAT_SPOKEN_DEVICE "\"," \
++    "\"message\":\"\",\"output_modality\":\"" MUSE_NOTE_MODALITY "\",\"device\":\"" MUSE_CHAT_SPOKEN_DEVICE "\"," \
+     "\"items\":[{\"type\":\"file\"," \
+     "\"mime_type\":\"audio/wav\",\"filename\":\"voice_note.wav\",\"data_base64\":\""
+ #define MUSE_HATCH_NOTE_TAIL "\"}]}"
+diff --git a/esp32/components/muse/muse_chat_session.cpp b/esp32/components/muse/muse_chat_session.cpp
+index 5dbbb09..bc15c09 100644
+--- a/esp32/components/muse/muse_chat_session.cpp
++++ b/esp32/components/muse/muse_chat_session.cpp
+@@ -2286,9 +2286,17 @@ static void message_done(int i, const char *final_text, bool row = false)
+         ESP_LOGI(TAG, "message %s done (%u chars)", m.id, (unsigned)n);
+         return;
+     }
++#if CONFIG_MUSE_TTS_FROM_CLOUD
++    /* A voice-modality reply can arrive with no streamed text but still has a
++     * message id whose MP3 we can fetch. Queue it so start_tts speaks it. */
++    if (m.tts == TTS_NONE && (m.len || (m.id[0] && strcmp(m.id, "local-notice")))) {
++        m.tts = TTS_QUEUED;
++    }
++#else
+     if (m.len && m.tts == TTS_NONE) {
+         m.tts = TTS_QUEUED;
+     }
++#endif
+     ESP_LOGI(TAG, "message %s done (%u chars)", m.id, (unsigned)m.len);
+ }
+ 
+@@ -2853,6 +2861,27 @@ static bool has_reply_text(void)
+ }
+ #endif
+ 
++#if CONFIG_MUSE_TTS_FROM_CLOUD
++/* Percent-encode a message id for a URL query value (RFC 3986 unreserved). */
++static size_t url_encode(const char *src, char *dst, size_t cap)
++{
++    static const char HEX[] = "0123456789ABCDEF";
++    size_t n = 0;
++    for (const unsigned char *p = (const unsigned char *)src; *p && n + 3 < cap; p++) {
++        if ((*p >= 'A' && *p <= 'Z') || (*p >= 'a' && *p <= 'z') ||
++            (*p >= '0' && *p <= '9') || *p == '-' || *p == '_' || *p == '.' || *p == '~') {
++            dst[n++] = *p;
++        } else {
++            dst[n++] = '%';
++            dst[n++] = HEX[*p >> 4];
++            dst[n++] = HEX[*p & 0xF];
++        }
++    }
++    dst[n] = '\0';
++    return n;
++}
++#endif
++
+ static void start_tts(void)
+ {
+     if (s_turn.tts_msg >= 0) {
+@@ -2907,7 +2936,47 @@ static void start_tts(void)
+         m.pcm_frames = (uint32_t)(shown * MIC_RATE / TEXT_CHARS_PER_S);
+         m.tts = TTS_ACTIVE;
+         s_turn.tts_msg = i;
++#if CONFIG_MUSE_TTS_FROM_CLOUD
++        /* Fetch the spoken MP3 over the same Noise session. stream_data()
++         * routes its bytes to tts_data() and its end to tts_end(), so decode()
++         * plays it at the speaker's volume with the captions following. If the
++         * account has no voice modality the stream fails and we fall back to
++         * paced silence below, exactly as before. */
++        bool tts_started = false;
++        if (m.id[0] && strcmp(m.id, "local-notice")) {
++            s_turn.silent = false;
++            s_turn.mp3_len = 0;
++            s_turn.mp3_ended = false;
++            s_turn.kbps = 0;
++            s_turn.down_rate = 0;
++            mp3dec_init(&s_turn.dec);
++            m.pcm_start = s_turn.pcm_out;
++            m.pcm_frames = 0;
++            char enc[sizeof(m.id) * 3];
++            char path[sizeof(m.id) * 3 + 48];
++            url_encode(m.id, enc, sizeof(enc));
++            snprintf(path, sizeof(path), "/api/voice/tts-stream?message_id=%s", enc);
++            int64_t id = open_stream(K_TTS, "GET", path, nullptr, "audio/mpeg", nullptr, false);
++            if (id) {
++                stream_t *ts = find_stream(id);
++                if (ts) {
++                    ts->msg = i;   /* keep the audio tied to this message */
++                }
++                tts_started = true;
++                ESP_LOGI(TAG, "fetching TTS for %s", m.id);
++            } else {
++                ESP_LOGW(TAG, "TTS fetch failed for %s; using silent captions", m.id);
++            }
++        }
++        if (!tts_started) {
++            /* Restore the pacing that the TTS attempt reset above. */
++            s_turn.silent = true;
++            m.pcm_start = s_turn.pcm_out;
++            m.pcm_frames = (uint32_t)(shown * MIC_RATE / TEXT_CHARS_PER_S);
++        }
++#else
+         s_turn.silent = true;
++#endif
+ #if CONFIG_MUSE_BOARD_WXM_WG1200
+         s_turn.pace_us = now_us();
+ #endif
+diff --git a/esp32/components/muse/muse_home.c b/esp32/components/muse/muse_home.c
+index b6528fe..ee5c23e 100644
+--- a/esp32/components/muse/muse_home.c
++++ b/esp32/components/muse/muse_home.c
+@@ -34,6 +34,7 @@
+ #include "muse_clock.h"
+ #include "muse_icons.h"
+ #include "muse_input.h"
++#include "muse_lang.h"
+ #include "muse_link.h"
+ #include "muse_settings.h"
+ #include "muse_state.h"
+@@ -665,7 +666,7 @@ static void build_slider(void)
+     /* Who changed it, when that wasn't the gadget ("Set by phone"),
+      * under the level; the card grows by its line while it shows. */
+     s_slider_by = lv_label_create(card);
+-    lv_obj_set_style_text_font(s_slider_by, &lv_font_montserrat_14, 0);
++    lv_obj_set_style_text_font(s_slider_by, muse_lang_montserrat(&lv_font_montserrat_14), 0);
+     lv_obj_set_style_text_color(s_slider_by, lv_color_hex(COLOR_DIM), 0);
+     lv_label_set_text(s_slider_by, "");
+     lv_obj_align(s_slider_by, LV_ALIGN_TOP_MID, 0,
+diff --git a/esp32/components/muse/muse_lang.c b/esp32/components/muse/muse_lang.c
+index 73719f5..6d0ac57 100644
+--- a/esp32/components/muse/muse_lang.c
++++ b/esp32/components/muse/muse_lang.c
+@@ -40,7 +40,7 @@ typedef struct {
+     const char *en, *text;
+ } muse_lang_entry_t;
+ 
+-#if CONFIG_MUSE_UI_LANG_VI || CONFIG_MUSE_UI_LANG_PT_BR
++#if CONFIG_MUSE_UI_LANG_VI || CONFIG_MUSE_UI_LANG_PT_BR || CONFIG_MUSE_UI_LANG_ZH
+ #if CONFIG_MUSE_UI_LANG_VI
+ /* Short names, in sentence case like the English: they head the
+  * screen. A turn's listening, thinking and speaking show no name.
+@@ -522,6 +522,366 @@ static const muse_lang_entry_t MENU[] = {
+     { LV_SYMBOL_POWER "  Power off", LV_SYMBOL_POWER "  Desligar" },
+     { "Restart", "Reiniciar" },
+ };
++#elif CONFIG_MUSE_UI_LANG_ZH
++/* Simplified Chinese, in one cell of the 16 px CJK font. Keep the English
++ * brand names in place; the menu's Montserrat falls back to the CJK font
++ * (muse_lang_montserrat) and the captions use the CJK caption font. The
++ * multi-line pages keep the English line count and column layout. */
++static const muse_lang_entry_t STATUS[] = {
++    { "Waking up", "正在启动" },
++    { "READY", "就绪" },
++    { "Ready", "就绪" },
++    { "Error", "错误" },
++    { "Goodbye", "再见" },
++    { "Wi-Fi off", "Wi-Fi 已关" },
++    { "Set up Wi-Fi", "设置 Wi-Fi" },
++    { "No Wi-Fi", "无 Wi-Fi" },
++    { "Reconnecting", "重新连接中" },
++    { "Connecting", "连接中" },
++    { "Can't reach Muse", "连不上 Muse" },
++    { "USB power", "USB 供电" },
++    { "Charging %d%%", "充电中 %d%%" },
++    { "Battery %d%%", "电量 %d%%" },
++};
++
++static const muse_lang_entry_t MESSAGES[] = {
++    { "Waking up...", "正在启动..." },
++    { "LISTENING...", "聆听中..." },
++    { "Recording...", "录音中..." },
++    { "LISTENING %.1fs", "聆听中 %.1fs" },
++    { "Recording %.1fs", "录音中 %.1fs" },
++    { "Sending voice note", "发送语音中" },
++    { "Note sent, waiting for Muse", "已发送,等待 Muse 回复" },
++    { "Hold to talk", "按住说话" },
++    { "Record a longer note", "请录长一点" },
++    { "Microphone error, try again", "麦克风错误,重试" },
++    { "SET UP MUSE FIRST", "请先设置 Muse" },
++    { "Set up Muse first", "请先设置 Muse" },
++    { "Not now", "稍后" },
++    { "No Wi-Fi", "无 Wi-Fi" },
++    { "Audio didn't start", "音频启动失败" },
++    { "Muse has an answer", "Muse 有回复了" },
++    { "No reply yet", "暂无回复" },
++    { "One moment...", "请稍等..." },
++    { "Input lost, press again", "输入中断,请再按一次" },
++    { "Mic buffer full, release and retry", "麦克风缓存满,松开重试" },
++    { "Reply missed, hold to try again", "回复丢失,按住重试" },
++    { "Couldn't save the note", "语音保存失败" },
++    { "Saved, will try again", "已保存,稍后重试" },
++    { "Saved, sends when online", "已保存,联网后发送" },
++    { "Sending saved note", "发送已存语音" },
++    { "Saved note sent", "已存语音已发送" },
++    { "COULDN'T SEND A SAVED NOTE", "已存语音发送失败" },
++    { "Saved note: will try again", "已存语音:稍后重试" },
++    { "Notes still waiting to send", "还有语音等待发送" },
++    { "MAY HAVE SENT - SEE MUSE APP", "可能已发送 - 查看 Muse app" },
++    { "CAN'T REACH MUSE", "连不上 Muse" },
++    { "Can't reach Muse", "连不上 Muse" },
++    { "MUSE NOT SET UP", "Muse 未设置" },
++    { "LOST CONNECTION TO MUSE", "与 Muse 断开连接" },
++    { "NO REPLY FROM MUSE", "Muse 未回复" },
++    { "DIDN'T CATCH THAT", "没听清,请再说一遍" },
++    { "Didn't catch that", "没听清,请再说一遍" },
++    { "MUSE STOPPED LISTENING", "Muse 停止聆听" },
++    { "MUSE COULDN'T LISTEN", "Muse 无法聆听" },
++    { "MUSE DIDN'T TAKE IT", "Muse 未收到" },
++    { "INTERRUPTED", "已中断" },
++    { "CANCELLED", "已取消" },
++    { "SETTINGS CHANGED", "设置已更改" },
++    { "REPLY TOO LONG", "回复过长" },
++    { "REPLY TOO LONG: SEE MUSE APP", "回复过长:查看 Muse app" },
++    { "REPLY BUFFER LIMIT - TRY AGAIN", "回复缓存已满 - 重试" },
++    { "MUSE REPLY ACCESS DENIED (403)", "Muse 拒绝访问 (403)" },
++    { "MUSE REPLY AUTH REQUIRED (401)", "Muse 需要登录 (401)" },
++    { "CAN'T SUBSCRIBE TO MUSE", "无法接收 Muse 消息" },
++    { "CAN'T KEEP UP", "处理不过来" },
++    { "OUT OF MEMORY", "内存不足" },
++    { "Connecting to Muse...", "连接 Muse 中..." },
++    { "Hanging up...", "挂断中..." },
++    { "Hold yellow to talk", "按住黄色键说话" },
++    { "In a call, press to hang up", "通话中,按键挂断" },
++    { "Speaker on", "扬声器已开" },
++    { "Speaker off", "扬声器已关" },
++    { "Hold to mute", "按住静音" },
++    { "Hold to unmute", "按住取消静音" },
++    { "Hold to power off", "按住关机" },
++    { "Goodbye!", "再见!" },
++    { "Couldn't power off", "关机失败" },
++    { "Phone setup on", "手机设置已开" },
++    { "Phone setup: %s", "手机设置: %s" },
++    { "Phone setup off", "手机设置已关" },
++    { "Resetting...", "重置中..." },
++    { "RESTARTING...", "重启中..." },
++    /* Caption entry points that reached the screen as English (the reverse
++     * scan found these; none has a translation in the table above). */
++    { "ASKING MUSE...", "正在询问 Muse..." },
++    { "CONNECTING TO MUSE...", "正在连接 Muse..." },
++    { "WAITING FOR MUSE...", "等待 Muse 回复..." },
++    { "BOOT SWITCH FAILED", "启动切换失败" },
++    { "BOOTING %s...", "正在启动 %s..." },
++    { "BOOTING WEATHERXM...", "正在启动 WeatherXM..." },
++    { "Low battery", "电量低" },
++    { "Battery empty, turning off", "电量耗尽,即将关机" },
++    { "Open Muse app", "打开 Muse app" },
++    { "Hold to call", "按住通话" },
++    { "HEY MUSE HEARD - SPEAK NOW", "听到 Hey Muse - 请说话" },
++    { "HOLD 5S: RESET MUSE / 10S: WEATHERXM", "按住 5 秒:重置 Muse / 10 秒:WeatherXM" },
++    { "RELEASE: RESET MUSE / HOLD 10S: WEATHERXM", "松开:重置 Muse / 按住 10 秒:WeatherXM" },
++    { "RESETTING MUSE...", "正在重置 Muse..." },
++    { "Hold the screen to talk", "按住屏幕说话" },
++    { "Unplug first", "先拔掉 USB" },
++    { "Recording for later", "录音稍后发送" },
++    { "Something went wrong", "出错了" },
++    { "Stop the screen stream first", "请先停止屏幕投流" },
++    { "Call ended", "通话结束" },
++    { "Couldn't record", "无法录音" },
++    { "Saved for your phone", "已保存,稍后发到手机" },
++    { "%s: muted", "%s: 已静音" },
++    { "%s: %d%%", "%s: %d%%" },
++    /* Hard-coded captions routed through muse_lang_message(). */
++    { "Calling…", "通话中..." },
++    { "SDK token needed", "需要 SDK token" },
++    { "No speaker", "无扬声器" },
++    { "Try again in %d:%02d", "%d:%02d 后重试" },
++    { "Too many tries", "尝试次数过多" },
++};
++
++static const muse_lang_entry_t MENU[] = {
++    { "Volume", "音量" },
++    { "Speaker", "扬声器" },
++    { "Brightness", "亮度" },
++    { "Mic gain", "麦克风增益" },
++    { "Auto-sleep", "自动休眠" },
++    { "Text size", "字号" },
++    { "Phone setup", "手机设置" },
++    { "Status", "状态" },
++    { "Battery", "电量" },
++    { "Reset pairing", "重置配对" },
++    { "Screen off", "关闭屏幕" },
++    { "Power off", "关机" },
++    { "Close menu", "关闭菜单" },
++    { "Change", "更改" },
++    { "Toggle", "切换" },
++    { "Open", "打开" },
++    { "Select", "选择" },
++    { "Close", "关闭" },
++    { "Back", "返回" },
++    { "Reset", "重置" },
++    { "Cancel", "取消" },
++    { "Esc Back", "Esc 返回" },
++    { "Esc Cancel", "Esc 取消" },
++    { "On", "开" },
++    { "Off", "关" },
++    { "Not set", "未设置" },
++    { "Joining", "加入中" },
++    { "Failed", "失败" },
++    { "Not found", "未找到" },
++    { "Never", "从不" },
++    { "30 s", "30 秒" },
++    { "1 min", "1 分钟" },
++    { "2 min", "2 分钟" },
++    { "5 min", "5 分钟" },
++    { "10 min", "10 分钟" },
++    { "Small", "小" },
++    { "Medium", "中" },
++    { "Large", "大" },
++    { "Extra small", "极小" },
++    { "Extra large", "极大" },
++    { "Custom", "自定义" },
++    { "MENU", "菜单" },
++    { "MENU  ^v Move  <> Change", "菜单  ^v 移动  <> 更改" },
++    { "Wi-Fi %s\nIP    %s\nLink  %s\nMuse  %s\nPhone %s\nPower %s\nVer   %s", "Wi-Fi %s\nIP    %s\n链路  %s\nMuse  %s\n手机  %s\n电源  %s\n版本  %s" },
++    { "off", "关" },
++    { "offline", "离线" },
++    { "Connected", "已连接" },
++    { "Starting", "启动中" },
++    { "Ready to pair", "等待配对" },
++    { "App connected", "App 已连接" },
++    { "Confirm pairing", "确认配对" },
++    { "Connecting", "连接中" },
++    { "Online", "在线" },
++    { "Offline", "离线" },
++    { "Error", "错误" },
++    { "Not set up", "未设置" },
++    { "Saved", "已保存" },
++    { "Can't connect", "无法连接" },
++    { "Unplug USB to\nmeasure how\nlong the\nbattery lasts.", "拔掉 USB\n测试\n电池能用\n多久" },
++    { "%s %s\nBatt  %d>%d%%\nRate  %s\nFull  %s\nOff   %s\nSleep %s\nWakes %s\nBusy  %s", "%s %s\n电量  %d>%d%%\n速率  %s\n充满  %s\n关闭  %s\n休眠  %s\n唤醒  %s\n忙碌  %s" },
++    { "On batt", "电池供电" },
++    { "Last run", "上次" },
++    { "Turn Muse off?\n\nPress the %s button to turn it back on.", "关闭 Muse?\n\n按 %s 键重新开机" },
++    { "Forget Wi-Fi and the Muse app pairing, then restart?", "忘记 Wi-Fi 和 Muse app 的配对并重启?" },
++    { "Pairing code", "配对码" },
++    { "Enter on phone", "在手机上输入" },
++    { "Enter it on your phone", "在手机上输入配对码" },
++    { "Press", "按" },
++    { "Press button", "按键" },
++    { "%s button", "%s 键" },
++    { "Press the %s button", "按 %s 键" },
++    { "Muse app", "Muse app" },
++    { "Pair with Muse", "与 Muse 配对" },
++    { "Confirm", "确认" },
++    { "Tap Confirm to pair", "点确认开始配对" },
++    { "LATEST REPLY", "最新回复" },
++    { "No reply yet", "暂无回复" },
++    { "New reply", "新回复" },
++    { "Latest reply unavailable", "最新回复不可用" },
++    { "Settings", "设置" },
++    { "Run apps", "运行应用" },
++    { "Apps", "应用" },
++    { "Muse", "Muse" },
++    { "Bluetooth", "蓝牙" },
++    { "Screen", "屏幕" },
++    { "Sound", "声音" },
++    { "Sleep", "休眠" },
++    { "Phone camera", "手机摄像头" },
++    { "Not nearby", "不在附近" },
++    { "Mic only", "仅麦克风" },
++    { "No audio", "无音频" },
++    { "Muted", "已静音" },
++    { "Ready", "就绪" },
++    { "No phone", "无手机" },
++    { "30 seconds", "30 秒" },
++    { "1 minute", "1 分钟" },
++    { "2 minutes", "2 分钟" },
++    { "5 minutes", "5 分钟" },
++    { "Show", "显示" },
++    { "Hide", "隐藏" },
++    { "Password", "密码" },
++    { "Empty if it's open", "开放网络留空" },
++    { "Other network", "其他网络" },
++    { "Network name", "网络名称" },
++    { "Saved networks", "已存网络" },
++    { "Tap to forget", "点击忘记" },
++    { "Hidden", "隐藏" },
++    { "saved", "已保存" },
++    { "secured", "加密" },
++    { "open", "开放" },
++    { "saved  ", "已保存  " },
++    { "open  ", "开放  " },
++    { "No networks found", "未找到网络" },
++    { "WI-FI", "WI-FI" },
++    { "Other network...", "其他网络..." },
++    { "MAC address", "MAC 地址" },
++    { "Muse remembers up to 8 networks and joins the strongest one in range. Tap a saved one twice to forget it.", "Muse 最多记住 8 个网络,自动连接信号最强的。双击已存网络可忘记。" },
++    { "Wi-Fi is off", "Wi-Fi 已关闭" },
++    { "No saved networks. Scan and pick one.", "没有已存网络,请扫描并选择" },
++    { "Joining %s\n%s", "正在连接 %s\n%s" },
++    { "Connected to %s\n%s", "已连接 %s\n%s" },
++    { "Connected to %s\n%s  -  %d dBm", "已连接 %s\n%s  -  %d dBm" },
++    { "No saved network nearby\nLooking again within a minute", "附近没有已存网络\n一分钟内重新搜索" },
++    { "Couldn't join %s\n%s", "无法加入 %s\n%s" },
++    { "Scanning...", "扫描中..." },
++    { "PROXY", "PROXY" },
++    { "Configure Proxy", "配置代理" },
++    { "Port", "端口" },
++    { "Username", "用户名" },
++    { "Save", "保存" },
++    { "Proxy server", "代理服务器" },
++    { "Host name or IP", "主机名或 IP" },
++    { "Proxy port", "代理端口" },
++    { "Proxy username", "代理用户名" },
++    { "Proxy password", "代理密码" },
++    { "Invalid; select mode", "无效,请选择模式" },
++    { "Check server, port and authentication", "检查服务器、端口和认证" },
++    { "Saving...", "保存中..." },
++    { "Save failed; try again", "保存失败,重试" },
++    { "Busy or network forgotten; try again", "忙碌或网络已忘记,重试" },
++    { "Cloud connections use this network's proxy. Local traffic stays direct.", "云连接走此网络的代理,本地流量直连。" },
++    { "SDK token", "SDK token" },
++    { "Empty keeps the current one; a new one restarts", "留空保持当前,填新的会重启" },
++    { "Muse server", "Muse 服务器" },
++    { "Empty for the default", "留空使用默认" },
++    { "VM ID", "VM ID" },
++    { "Optional", "可选" },
++    { "Device token", "设备 token" },
++    { "Empty keeps the current one", "留空保持当前" },
++    { "Resetting...", "重置中..." },
++    { "Tap again to reset", "再点一次重置" },
++    { "MUSE", "MUSE" },
++    { "Server", "服务器" },
++    { "Test connection", "测试连接" },
++    { "not paired", "未配对" },
++    { "paired", "已配对" },
++    { "paired with another SDK token, pair again to use this one", "已用其他 SDK token 配对,重新配对才能用这个" },
++    { "Muse app: %s\n%s", "Muse app: %s\n%s" },
++    { "Set here", "此处设置" },
++    { "Set", "已设置" },
++    { "Not a token", "不是有效 token" },
++    { "Not allowed", "不允许" },
++    { "Not saved", "未保存" },
++    { "Forget paired phones", "忘记已配对手机" },
++    { "Visible as %s", "显示为 %s" },
++    { "Phone connected\n%s", "手机已连接\n%s" },
++    { "Paired", "已配对" },
++    { "Waiting for pairing", "等待配对" },
++    { "Voice notes", "语音消息" },
++    { "Off: hold yellow to talk live, release to listen; blue ends the call. On: hold yellow to send a voice note. Applies to the next call.", "关: 按住黄色键实时通话,松开收听;蓝色键挂断。开: 按住黄色键发语音。下次通话生效。" },
++    { "Mic level", "麦克风音量" },
++    { "Talk at arm's length: the bar should reach green (-30 to -15 dBFS) without going orange.", "一臂距离说话: 音量条到绿色 (-30 至 -15 dBFS) 即可,别到橙色。" },
++    { "Used", "已用" },
++    { "A full charge", "满电" },
++    { "Chip asleep", "芯片休眠" },
++    { "Wakes", "唤醒次数" },
++    { "CPU busy", "CPU 忙碌" },
++    { "Measures from unplugging USB until it's plugged back in. The gauge moves in 1% steps, so give it a few hours. Chip asleep is time in light sleep; CPU busy is time a core was running a task.", "从拔掉 USB 开始计时,插回结束。电量按 1% steps 跳动,请等几小时。芯片休眠是浅睡时间;CPU 忙碌是核心跑任务的时间。" },
++    { "%d h %d min", "%d 小时 %d 分" },
++    { "%d min", "%d 分钟" },
++    { "No battery", "无电池" },
++    { "Unplug USB to start measuring.", "拔掉 USB 开始测量。" },
++    { "On battery for %s", "电池供电 %s" },
++    { "Last run: %s on battery", "上次: 电池供电 %s" },
++    { "None", "无" },
++    { "lasts ~%d h", "续航约 %d 小时" },
++    { "measuring", "测量中" },
++    { "%d%% so far", "目前 %d%%" },
++    { "Also kept awake by: %s", "其他唤醒源: %s" },
++    { "Restart", "重启" },
++    { LV_SYMBOL_DOWN " Down", LV_SYMBOL_DOWN " 向下" },
++    { "Down " LV_SYMBOL_RIGHT, "向下 " LV_SYMBOL_RIGHT },
++    { LV_SYMBOL_REFRESH "  Scan for networks", LV_SYMBOL_REFRESH "  扫描网络" },
++    { LV_SYMBOL_EYE_CLOSE "  Sleep now", LV_SYMBOL_EYE_CLOSE "  立即休眠" },
++    { LV_SYMBOL_REFRESH "  Start over", LV_SYMBOL_REFRESH "  重新开始" },
++    { LV_SYMBOL_POWER "  Power off", LV_SYMBOL_POWER "  关机" },
++    /* Hard-coded screen labels routed through muse_lang_menu(). */
++    { "Tap to take a photo", "点按拍照" },
++    { "End call", "挂断" },
++    { "MUSE NOTIFICATION", "MUSE 通知" },
++    { "Tap to dismiss", "点按关闭" },
++    { "Let go", "松开" },
++    { "Power", "电源" },
++    { "Power on", "开机" },
++    { "4 s starts update mode", "按住 4 秒进入更新模式" },
++    { "PHONE CAMERA", "手机摄像头" },
++    { "Try again in 0:30", "0:30 后重试" },
++    { "Forgot passcode", "忘记密码" },
++    { "Forgot it?", "忘了密码？" },
++    { "Tap twice", "点按两次" },
++    { "Tap again", "再点一次" },
++    { "Choose a passcode", "设置密码" },
++    { "Enter it again", "再次输入" },
++    { "Enter passcode", "输入密码" },
++    { "Wrong passcode", "密码错误" },
++    { "Didn't match", "两次不一致" },
++    { "Unlock to talk", "解锁后通话" },
++    { "Unlock to update", "解锁后更新" },
++    { "Unlock to call", "解锁后拨打" },
++    { "Call from phone", "手机来电" },
++    { "Options", "选项" },
++    { "Choose an option", "选择一个选项" },
++    { "Passcode", "密码" },
++    { "Change passcode", "修改密码" },
++    { "Change code", "修改密码" },
++    /* Source line for volume changed from outside, routed through the UI language. */
++    { "Set by phone", "由手机设置" },
++    { "Set by bench", "由工作台设置" },
++    { "Reset pairing erases the passcode and this gadget's pairing. Then set it up again in the Muse app.",
++      "重置配对会清除密码和本设备的配对。然后在 Muse 应用中重新设置。" },
++    { "Passcode on", "密码已开启" },
++    { "Passcode off", "密码已关闭" },
++    { "Waiting for phone…", "等待手机..." },
++    { "No picture from the phone", "手机无画面" },
++};
+ #endif /* language tables */
+ 
+ static const char *lookup(const muse_lang_entry_t *t, size_t n, const char *en)
+@@ -552,9 +912,20 @@ const char *muse_lang_menu(const char *en)
+ /* LVGL's Montserrat has ASCII and its symbols; fonts/muse_font_vi_<px>.c has
+  * Montserrat's Vietnamese letters at the same size and baseline, and
+  * fonts/muse_font_pt_<px>.c its Portuguese ones (with 16 px for the touch
+- * settings pages). */
++ * settings pages). Chinese glyphs live only in the 16 px caption CJK font,
++ * so every Montserrat size falls back to that one for the menu, pairing card
++ * and settings pages. */
+ #if CONFIG_MUSE_UI_LANG_VI
+ #define LANG_FONT(px) muse_font_vi_##px
++#elif CONFIG_MUSE_UI_LANG_ZH
++#if CONFIG_MUSE_CJK_FONT_MISANS
++#define LANG_FONT(px) muse_font_misans_16
++#elif CONFIG_MUSE_CJK_FONT_NOTO
++#define LANG_FONT(px) muse_font_cjk_noto_16
++#else
++#define LANG_FONT(px) muse_font_cjk_16
++#endif
++#define LANG_FONT_16 1
+ #else
+ #define LANG_FONT(px) muse_font_pt_##px
+ #define LANG_FONT_16 1
+@@ -625,7 +996,10 @@ const lv_font_t *muse_lang_montserrat(const lv_font_t *font)
+ LV_FONT_DECLARE(muse_font_latin_16)
+ #endif
+ 
+-#if CONFIG_MUSE_CJK_FONT_NOTO
++#if CONFIG_MUSE_CJK_FONT_MISANS
++LV_FONT_DECLARE(muse_font_misans_16)
++#define LABEL_CJK_FONT muse_font_misans_16
++#elif CONFIG_MUSE_CJK_FONT_NOTO
+ LV_FONT_DECLARE(muse_font_cjk_noto_16)
+ #define LABEL_CJK_FONT muse_font_cjk_noto_16
+ #elif CONFIG_MUSE_CJK_FONT
+@@ -633,6 +1007,19 @@ LV_FONT_DECLARE(muse_font_cjk_16)
+ #define LABEL_CJK_FONT muse_font_cjk_16
+ #endif
+ 
++const lv_font_t *muse_lang_cjk_font(void)
++{
++#if CONFIG_MUSE_CJK_FONT_MISANS
++    return &muse_font_misans_16;
++#elif CONFIG_MUSE_CJK_FONT_NOTO
++    return &muse_font_cjk_noto_16;
++#elif CONFIG_MUSE_CJK_FONT
++    return &muse_font_cjk_16;
++#else
++    return NULL;
++#endif
++}
++
+ const lv_font_t *muse_lang_label_font(const char *text, const lv_font_t *plain)
+ {
+ #if CONFIG_MUSE_CJK_FONT
+@@ -681,7 +1068,11 @@ static bool pt_letter(uint32_t c)
+ 
+ bool muse_lang_showable(const char *text)
+ {
+-#if CONFIG_MUSE_UI_LANG_PT_BR
++#if CONFIG_MUSE_UI_LANG_ZH
++    /* The CJK font draws these, so keep the Chinese as it is rather than
++     * letting muse_text_showable() fold it into plain ASCII. */
++    return muse_text_has_cjk(text);
++#elif CONFIG_MUSE_UI_LANG_PT_BR
+     bool accented = false;
+     for (const unsigned char *p = (const unsigned char *)text; *p;) {
+         if (*p < 0x80) {
+diff --git a/esp32/components/muse/muse_lang.h b/esp32/components/muse/muse_lang.h
+index f26ecf9..29326d1 100644
+--- a/esp32/components/muse/muse_lang.h
++++ b/esp32/components/muse/muse_lang.h
+@@ -45,19 +45,23 @@ const char *muse_lang_message(const char *en);
+  * touch boards the settings pages. */
+ const char *muse_lang_menu(const char *en);
+ 
+-/* True if `text` has accented letters and all of them are ones the screen
+- * language's fonts draw, so it can be shown as it is rather than folded to
+- * ASCII (muse_text_showable). Always false in English. */
++/* True if `text` has letters the screen language's fonts draw (accented
++ * Latin ones, or CJK in Chinese), so it can be shown as it is rather than
++ * folded to ASCII (muse_text_showable). Always false in English. */
+ bool muse_lang_showable(const char *text);
+ 
+ #if !CONFIG_MUSE_UI_FREEINK   /* the LVGL UI's fonts; e-paper draws English only */
+-/* A Montserrat font LVGL builds in, with the language's letters to fall back
+- * on, or `font` itself. */
++/* A Montserrat font LVGL builds in, with the language's letters (or, in
++ * Chinese, the CJK font) to fall back on, or `font` itself. */
+ const lv_font_t *muse_lang_montserrat(const lv_font_t *font);
+ 
+ /* A label's font for its text: `plain` (unscii), or the caption font if the
+  * text has accented letters (CONFIG_MUSE_LATIN_FONT). */
+ const lv_font_t *muse_lang_label_font(const char *text, const lv_font_t *plain);
++
++/* The screen's 16 px CJK font (MiSans/Noto/Unifont per config), for callers
++ * that build their own font fallback chains. NULL when CJK is disabled. */
++const lv_font_t *muse_lang_cjk_font(void);
+ #endif
+ 
+ #ifdef __cplusplus
+diff --git a/esp32/components/muse/muse_options_ui.c b/esp32/components/muse/muse_options_ui.c
+index 50869a1..9ee2306 100644
+--- a/esp32/components/muse/muse_options_ui.c
++++ b/esp32/components/muse/muse_options_ui.c
+@@ -17,6 +17,7 @@
+ #include "muse_theme_lvgl.h"
+ #include "muse_options_ui.h"
+ #include "muse_options.h"
++#include "muse_lang.h"
+ #include "muse_state.h"
+ #include <stdint.h>
+ #include <math.h>
+@@ -100,7 +101,7 @@ void muse_options_ui_start(int width, int height, bool round, const lv_font_t *f
+     lv_obj_set_style_border_width(s_open, 0, 0);
+     /* A percent-width child in a content-width button creates a sizing cycle
+      * and collapses the control to a small blank square on the device. */
+-    lv_obj_t *open_label = label(s_open, "Options");
++    lv_obj_t *open_label = label(s_open, muse_lang_menu("Options"));
+     lv_obj_set_width(open_label, LV_SIZE_CONTENT);
+     lv_obj_add_flag(s_open, LV_OBJ_FLAG_HIDDEN);
+ 
+@@ -156,7 +157,7 @@ void muse_options_ui_tick(bool available)
+         s_seen_revision = s_view->revision;
+         lv_obj_clean(s_panel);
+         if (have) {
+-            lv_obj_t *question = label(s_panel, s_view->question[0] ? s_view->question : "Choose an option");
++            lv_obj_t *question = label(s_panel, s_view->question[0] ? s_view->question : muse_lang_menu("Choose an option"));
+             lv_obj_set_style_text_line_space(question, 4, 0);
+             for (int i = 0; i < s_view->count; ++i) {
+                 lv_obj_t *button = lv_button_create(s_panel);
+diff --git a/esp32/components/muse/muse_passcode_ui.c b/esp32/components/muse/muse_passcode_ui.c
+index 8ecda3f..f735f65 100644
+--- a/esp32/components/muse/muse_passcode_ui.c
++++ b/esp32/components/muse/muse_passcode_ui.c
+@@ -26,6 +26,7 @@
+ #include "muse_board.h"
+ #include "muse_home.h"
+ #include "muse_icons.h"
++#include "muse_lang.h"
+ #include "muse_link.h"
+ #include "muse_menu.h"
+ #include "muse_passcode.h"
+@@ -78,6 +79,31 @@ typedef enum { AFTER_NOTHING, AFTER_WAIT, AFTER_CHOOSE } after_t;
+ static bool s_built;
+ static muse_pass_geom_t s_g;
+ static const lv_font_t *s_f_prompt, *s_f_small, *s_f_digit, *s_f_title;
++
++#if CONFIG_MUSE_UI_LANG_ZH && CONFIG_MUSE_CJK_FONT && !CONFIG_MUSE_UI_FREEINK
++#if CONFIG_MUSE_CJK_FONT_MISANS
++LV_FONT_DECLARE(muse_font_misans_16)
++#define PASS_CJK muse_font_misans_16
++#elif CONFIG_MUSE_CJK_FONT_NOTO
++LV_FONT_DECLARE(muse_font_cjk_noto_16)
++#define PASS_CJK muse_font_cjk_noto_16
++#else
++LV_FONT_DECLARE(muse_font_cjk_16)
++#define PASS_CJK muse_font_cjk_16
++#endif
++/* Keep the type font as the primary one so caps/ink-top/text_w measurements
++ * stay identical; the CJK font only serves glyphs the type font lacks. */
++static lv_font_t s_cjk_prompt, s_cjk_small, s_cjk_title, s_cjk_gtitle, s_cjk_glabel, s_cjk_gvalue;
++static const lv_font_t *cjk_font(const lv_font_t *base, lv_font_t *slot)
++{
++    if (!base) return base;
++    *slot = *base;
++    slot->fallback = &PASS_CJK;
++    return slot;
++}
++#else
++#define cjk_font(base, slot) (base)
++#endif
+ static int s_prompt_caps, s_small_caps, s_digit_caps;
+ static lv_obj_t *s_catch;     /* the locked face's catcher: any touch opens the keypad */
+ static lv_obj_t *s_screen;    /* the keypad, the wait or Forgot, on the top layer */
+@@ -254,17 +280,17 @@ static const char *purpose_prompt(void)
+ {
+     switch (s_purpose) {
+     case P_UNLOCK:
+-        return s_why == MUSE_PASS_WHY_TALK         ? "Unlock to talk"
+-               : s_why == MUSE_PASS_WHY_UPDATE     ? "Unlock to update"
+-               : s_why == MUSE_PASS_WHY_CALL       ? "Unlock to call"
+-               : s_why == MUSE_PASS_WHY_PHONE_CALL ? "Call from phone"
+-                                                   : "Enter passcode";
++        return s_why == MUSE_PASS_WHY_TALK         ? muse_lang_menu("Unlock to talk")
++               : s_why == MUSE_PASS_WHY_UPDATE     ? muse_lang_menu("Unlock to update")
++               : s_why == MUSE_PASS_WHY_CALL       ? muse_lang_menu("Unlock to call")
++               : s_why == MUSE_PASS_WHY_PHONE_CALL ? muse_lang_menu("Call from phone")
++                                                   : muse_lang_menu("Enter passcode");
+     case P_CHOOSE:
+-        return "Choose a passcode";
++        return muse_lang_menu("Choose a passcode");
+     case P_CONFIRM:
+-        return "Enter it again";
++        return muse_lang_menu("Enter it again");
+     default:
+-        return "Enter passcode";
++        return muse_lang_menu("Enter passcode");
+     }
+ }
+ 
+@@ -482,7 +508,7 @@ static void build_keypad(void)
+     double dx = s_g.layout == MUSE_PASS_RING ? s_g.cx : s_g.key_x[MUSE_PASS_KEY_DEL];
+     double dy = s_g.layout == MUSE_PASS_RING ? s_g.del_cy : s_g.key_y[MUSE_PASS_KEY_DEL];
+     s_del_icon = icon_at(p, MUSE_ICON_BACKSPACE, s_g.del_box, COLOR_DIM, dx, dy);
+-    s_del_lbl = text_at(p, s_f_small, COLOR_DIM, "Cancel", dx, (int)lround(dy - s_small_caps / 2.0));
++    s_del_lbl = text_at(p, s_f_small, COLOR_DIM, muse_lang_menu("Cancel"), dx, (int)lround(dy - s_small_caps / 2.0));
+     set_prompt(purpose_prompt(), COLOR_TEXT);
+     paint();
+ }
+@@ -566,12 +592,12 @@ static void submit(void)
+             bool ok = muse_passcode_set(s_entry);
+             memset(s_entry, 0, sizeof(s_entry));
+             memset(s_first, 0, sizeof(s_first));
+-            if (ok && setup) toast("Passcode on");
++            if (ok && setup) toast(muse_lang_menu("Passcode on"));
+             finish(ok);
+         } else {
+             memset(s_first, 0, sizeof(s_first));
+             memset(s_entry, 0, sizeof(s_entry));
+-            wrong("Didn't match", AFTER_CHOOSE);
++            wrong(muse_lang_menu("Didn't match"), AFTER_CHOOSE);
+         }
+         return;
+     }
+@@ -590,15 +616,15 @@ static void submit(void)
+             paint();
+         } else {
+             muse_passcode_turn_off();
+-            toast("Passcode off");
++            toast(muse_lang_menu("Passcode off"));
+             finish(true);
+         }
+         break;
+     case MUSE_PASS_WRONG:
+-        wrong("Wrong passcode", AFTER_NOTHING);
++        wrong(muse_lang_menu("Wrong passcode"), AFTER_NOTHING);
+         break;
+     case MUSE_PASS_WAIT:
+-        wrong("Wrong passcode", AFTER_WAIT);
++        wrong(muse_lang_menu("Wrong passcode"), AFTER_WAIT);
+         break;
+     case MUSE_PASS_WAITING:
+         open_wait();
+@@ -682,7 +708,7 @@ static void wait_text(void)
+     if (s == s_wait_shown || !s_wait_lbl) return;
+     s_wait_shown = s;
+     char t[32];
+-    snprintf(t, sizeof(t), "Try again in %d:%02d", s / 60, s % 60);
++    snprintf(t, sizeof(t), muse_lang_message("Try again in %d:%02d"), s / 60, s % 60);
+     lv_label_set_text(s_wait_lbl, t);   /* only the text box redraws */
+ }
+ 
+@@ -711,12 +737,12 @@ static void open_wait(void)
+     double ly = round(0.25 * s_g.h);
+     icon_at(p, MUSE_ICON_LOCK, lb, COLOR_DIM, s_g.cx, ly);
+     int top = (int)lround(ly + lb / 2.0 + s_g.gap);
+-    s_wait_lbl = text_at(p, s_f_prompt, COLOR_TEXT, "Try again in 0:30", s_g.cx, top);
++    s_wait_lbl = text_at(p, s_f_prompt, COLOR_TEXT, muse_lang_menu("Try again in 0:30"), s_g.cx, top);
+     int top2 = top + s_prompt_caps + (int)lround(0.7 * s_g.gap);
+-    text_at(p, s_f_small, COLOR_DIM, "Too many tries", s_g.cx, top2);
++    text_at(p, s_f_small, COLOR_DIM, muse_lang_message("Too many tries"), s_g.cx, top2);
+     int yc = top2 + s_small_caps + 2 * s_g.gap;
+     int y58 = (int)lround(0.58 * s_g.h);
+-    s_forgot_card = card_at(p, yc > y58 ? yc : y58, MUSE_ICON_INFO, COLOR_ACCENT, "Forgot passcode", NULL, on_forgot_card);
++    s_forgot_card = card_at(p, yc > y58 ? yc : y58, MUSE_ICON_INFO, COLOR_ACCENT, muse_lang_menu("Forgot passcode"), NULL, on_forgot_card);
+     s_wait_shown = -1;
+     wait_text();
+ }
+@@ -731,11 +757,13 @@ static void reset_text(bool armed)
+     muse_settings_ui_geom(&G);
+     int colw = lv_obj_get_style_width(lv_obj_get_parent(s_reset_card), 0);   /* set, not yet laid out */
+     int vgap = (int)lround(0.6 * G.icon_gap) > 6 ? (int)lround(0.6 * G.icon_gap) : 6;
+-    int vw = text_w(G.value, "Tap twice") + vgap;
+-    bool value = text_w(G.label, "Reset pairing") <= colw - 2 * G.pad - G.icon_px - G.icon_gap - vw;
++    const char *tap_twice = muse_lang_menu("Tap twice"), *tap_again = muse_lang_menu("Tap again");
++    const char *reset = muse_lang_menu("Reset pairing");
++    int vw = text_w(cjk_font(G.value, &s_cjk_gvalue), tap_twice) + vgap;
++    bool value = text_w(cjk_font(G.label, &s_cjk_glabel), reset) <= colw - 2 * G.pad - G.icon_px - G.icon_gap - vw;
+     lv_obj_set_flag(s_reset_val, LV_OBJ_FLAG_HIDDEN, !value);
+-    lv_label_set_text(s_reset_val, armed ? "Tap again" : "Tap twice");
+-    lv_label_set_text(label, armed && !value ? "Tap again" : "Reset pairing");
++    lv_label_set_text(s_reset_val, armed ? tap_again : tap_twice);
++    lv_label_set_text(label, armed && !value ? tap_again : reset);
+     muse_settings_ui_card_fit(s_reset_card, colw, value ? vw : 0);
+ }
+ 
+@@ -743,7 +771,7 @@ static void on_reset(lv_event_t *e)
+ {
+     (void)e;
+     if (s_reset_armed && since(s_t_reset) < T_RESET_MS) {
+-        lv_label_set_text(lv_obj_get_child(s_reset_card, 1), "Resetting...");
++        lv_label_set_text(lv_obj_get_child(s_reset_card, 1), muse_lang_menu("Resetting..."));
+         lv_obj_add_flag(s_reset_val, LV_OBJ_FLAG_HIDDEN);
+         ESP_LOGI(TAG, "Forgot passcode: Reset pairing");
+         muse_link_reset_setup();   /* erases the passcode with the pairing (app.c), then restarts */
+@@ -772,18 +800,19 @@ static void open_forgot(void)
+     muse_settings_ui_geom_t G;
+     muse_settings_ui_geom(&G);
+     int tcaps = caps_of(G.title, 'H');
+-    const char *title = "Forgot passcode";
+-    if (text_w(G.title, title) > room(G.title_top, tcaps) && s_g.layout == MUSE_PASS_GRID) {
+-        title = "Forgot it?";
++    const lv_font_t *title_font = cjk_font(G.title, &s_cjk_gtitle);
++    const char *title = muse_lang_menu("Forgot passcode");
++    if (text_w(title_font, title) > room(G.title_top, tcaps) && s_g.layout == MUSE_PASS_GRID) {
++        title = muse_lang_menu("Forgot it?");
+     }
+     if (s_g.layout == MUSE_PASS_RING) {
+         /* Radially inset, measured on the title row's corners. */
+         double r = s_g.s / 2.0 - inset();
+         double dy = fmax(fabs(G.title_top - s_g.cy), fabs(G.title_top + tcaps - s_g.cy));
+         double room_t = 2 * sqrt(fmax(0, r * r - dy * dy));
+-        if (text_w(G.title, title) > room_t) title = "Forgot it?";   /* where the long one doesn't fit the title row */
++        if (text_w(title_font, title) > room_t) title = muse_lang_menu("Forgot it?");   /* where the long one doesn't fit the title row */
+     }
+-    text_at(p, G.title, COLOR_ACCENT, title, s_g.cx, G.title_top);
++    text_at(p, title_font, COLOR_ACCENT, title, s_g.cx, G.title_top);
+     /* The body, wrapped inside the panel from the list's top. */
+     int pitch = (int)lround(s_small_caps * 1.75);
+     int w = (int)(2 * fmin(muse_home_safe_half(G.list_top, inset()), muse_home_safe_half(G.list_top + 4 * pitch, inset())));
+@@ -794,8 +823,7 @@ static void open_forgot(void)
+     lv_obj_set_style_text_line_space(body, pitch - lv_font_get_line_height(s_f_small), 0);
+     lv_obj_set_width(body, w);
+     lv_label_set_long_mode(body, LV_LABEL_LONG_MODE_WRAP);
+-    lv_label_set_text(body, "Reset pairing erases the passcode and this gadget's pairing. Then set it up again in the "
+-                            "Muse app.");
++    lv_label_set_text(body, muse_lang_menu("Reset pairing erases the passcode and this gadget's pairing. Then set it up again in the Muse app."));
+     lv_obj_align(body, LV_ALIGN_TOP_MID, 0, G.list_top - muse_type_ink_top(s_f_small, 'H'));
+     lv_obj_update_layout(body);
+     int lines = (lv_obj_get_height(body) + pitch / 2) / pitch;
+@@ -894,10 +922,10 @@ void muse_passcode_ui_build(void)
+     }
+     muse_pass_geom_base(&s_g, w, h, muse_board->round, ppm);
+     const muse_type_t *type = muse_type(s_g.s);
+-    s_f_prompt = type->label;   /* the prompt's capitals: the menu label's on the four boards (+-2 px) */
+-    s_f_small = type->value;
++    s_f_prompt = cjk_font(type->label, &s_cjk_prompt);   /* the prompt's capitals: the menu label's on the four boards (+-2 px) */
++    s_f_small = cjk_font(type->value, &s_cjk_small);
+     s_f_digit = type->digit;
+-    s_f_title = type->title;
++    s_f_title = cjk_font(type->title, &s_cjk_title);
+     s_prompt_caps = caps_of(s_f_prompt, 'H');
+     s_small_caps = caps_of(s_f_small, 'H');
+     s_digit_caps = caps_of(s_f_digit, '0');
+@@ -911,7 +939,7 @@ void muse_passcode_ui_build(void)
+                                                "Unlock to update",  "Unlock to call",  "Call from phone" };
+         int top = s_g.ring + s_g.m + s_g.gap, lines = 1;
+         for (size_t i = 0; i < sizeof(PROMPTS) / sizeof(PROMPTS[0]); i++) {
+-            if (text_w(s_f_prompt, PROMPTS[i]) > room(top, s_prompt_caps)) lines = 2;
++            if (text_w(s_f_prompt, muse_lang_menu(PROMPTS[i])) > room(top, s_prompt_caps)) lines = 2;
+         }
+         muse_pass_geom_grid(&s_g, lines, s_prompt_caps);
+     }
+diff --git a/esp32/components/muse/muse_settings_ui.c b/esp32/components/muse/muse_settings_ui.c
+index b5a9d44..b42fe0f 100644
+--- a/esp32/components/muse/muse_settings_ui.c
++++ b/esp32/components/muse/muse_settings_ui.c
+@@ -192,12 +192,23 @@ static void scale_geometry(void)
+     s_list_w = chord < list_w ? chord : list_w;
+     /* The generated fonts have text only: the symbols in titles, rows and
+      * values (back arrow, check marks, Wi-Fi, refresh, charge) come from
+-     * LVGL's built-in Montserrat, which carries them. */
+-    static lv_font_t title_fb, label_fb, value_fb;
++     * LVGL's built-in Montserrat, which carries them. These are copies of the
++     * theme's fonts, so muse_lang_montserrat() cannot recognise them to add
++     * the language's fallback itself: insert the CJK font ahead of the symbol
++     * font here, or every Chinese settings label shows as boxes. */
++    static lv_font_t title_fb, label_fb, value_fb, cjk_fb;
+     const lv_font_t *sym = sh >= 400 ? &lv_font_montserrat_20 : &lv_font_montserrat_16;
+     title_fb = *type->title;
+     label_fb = *type->label;
+     value_fb = *type->value;
++#if CONFIG_MUSE_CJK_FONT && !CONFIG_MUSE_UI_FREEINK
++    const lv_font_t *cjk = muse_lang_cjk_font();
++    if (cjk) {
++        cjk_fb = *cjk;
++        cjk_fb.fallback = sym;   /* Chinese glyphs from CJK, symbols from Montserrat */
++        sym = &cjk_fb;
++    }
++#endif
+     title_fb.fallback = label_fb.fallback = value_fb.fallback = sym;
+     s_font_title = &title_fb;
+     s_font_label = &label_fb;
+@@ -344,9 +355,9 @@ static lv_obj_t *s_text_back;
+ 
+ /* ---------- building blocks ---------- */
+ 
+-/* Screen text in Brazilian Portuguese (muse_lang.c); the other languages
+- * keep these pages in English. */
+-#if CONFIG_MUSE_UI_LANG_PT_BR
++/* Screen text in Brazilian Portuguese or Simplified Chinese (muse_lang.c);
++ * the other languages keep these pages in English. */
++#if CONFIG_MUSE_UI_LANG_PT_BR || CONFIG_MUSE_UI_LANG_ZH
+ #define T(en) muse_lang_menu(en)
+ #else
+ #define T(en) (en)
+@@ -364,8 +375,9 @@ static bool wide_layout(void)
+ 
+ static const lv_font_t *settings_font(const lv_font_t *font)
+ {
+-#if CONFIG_MUSE_UI_LANG_PT_BR
+-    /* unscii has no accented letters: Montserrat 16 with the Portuguese ones. */
++#if CONFIG_MUSE_UI_LANG_PT_BR || CONFIG_MUSE_UI_LANG_ZH
++    /* unscii has no accented letters or Chinese: Montserrat 16, which the
++     * language's fallback draws them with. */
+     if (font == &lv_font_unscii_16) {
+         font = &lv_font_montserrat_16;
+     }
+@@ -385,9 +397,9 @@ static const lv_font_t *settings_font(const lv_font_t *font)
+ /* A label's font with the screen language's letters, at the size given. */
+ static const lv_font_t *lang_font(const lv_font_t *font)
+ {
+-#if CONFIG_MUSE_UI_LANG_PT_BR
++#if CONFIG_MUSE_UI_LANG_PT_BR || CONFIG_MUSE_UI_LANG_ZH
+     if (font == &lv_font_unscii_16) {
+-        font = &lv_font_montserrat_16;   /* unscii has no accented letters */
++        font = &lv_font_montserrat_16;   /* unscii has no accents or Chinese */
+     }
+ #endif
+     return muse_lang_montserrat(font);
+diff --git a/esp32/components/muse/muse_subs.c b/esp32/components/muse/muse_subs.c
+index 83bdadb..d6c8234 100644
+--- a/esp32/components/muse/muse_subs.c
++++ b/esp32/components/muse/muse_subs.c
+@@ -36,7 +36,10 @@
+ #include "muse_passcode.h"
+ #include "muse_subs_core.h"
+ 
+-#if CONFIG_MUSE_CJK_FONT_NOTO
++#if CONFIG_MUSE_CJK_FONT_MISANS
++LV_FONT_DECLARE(muse_font_misans_16)
++#define CJK_FONT muse_font_misans_16
++#elif CONFIG_MUSE_CJK_FONT_NOTO
+ LV_FONT_DECLARE(muse_font_cjk_noto_16)
+ #define CJK_FONT muse_font_cjk_noto_16
+ #elif CONFIG_MUSE_CJK_FONT
+diff --git a/esp32/components/muse/muse_ui.c b/esp32/components/muse/muse_ui.c
+index 7fc17c4..681b0d2 100644
+--- a/esp32/components/muse/muse_ui.c
++++ b/esp32/components/muse/muse_ui.c
+@@ -1098,7 +1098,10 @@ static const lv_font_t *font_pick(const lv_font_t *full, const lv_font_t *compac
+     return s_small ? compact : full;
+ }
+ 
+-#if CONFIG_MUSE_CJK_FONT_NOTO
++#if CONFIG_MUSE_CJK_FONT_MISANS
++LV_FONT_DECLARE(muse_font_misans_16)
++#define CJK_FONT muse_font_misans_16
++#elif CONFIG_MUSE_CJK_FONT_NOTO
+ LV_FONT_DECLARE(muse_font_cjk_noto_16)
+ #define CJK_FONT muse_font_cjk_noto_16
+ #elif CONFIG_MUSE_CJK_FONT
+@@ -2500,7 +2503,7 @@ static void notify_sync(void)
+     if (s_notify_pending_show) {
+         s_notify_pending_show = false;
+         s_notify_active = true;
+-        if (s_notify_title) lv_label_set_text(s_notify_title, s_notify_title_buf);
++        if (s_notify_title) lv_label_set_text(s_notify_title, muse_lang_menu(s_notify_title_buf));
+         if (s_notify_msg) lv_label_set_text(s_notify_msg, s_notify_msg_buf);
+         /* Never raised: made before the pairing card, the cover and the
+          * passcode screens on the top layer, it stays under them. */
+@@ -2851,7 +2854,9 @@ static void build_overlays(void)
+     lv_obj_set_style_radius(s_camera_hint, 18, 0);
+     lv_obj_add_flag(s_camera_hint, LV_OBJ_FLAG_HIDDEN);
+     lv_obj_t *hint_text = lv_label_create(s_camera_hint);
+-    lv_label_set_text(hint_text, "Tap to take a photo");
++    const char *photo_hint = muse_lang_menu("Tap to take a photo");
++    lv_label_set_text(hint_text, photo_hint);
++    lv_obj_set_style_text_font(hint_text, muse_lang_label_font(photo_hint, lv_obj_get_style_text_font(hint_text, 0)), 0);
+     lv_obj_center(hint_text);
+     lv_obj_add_event_cb(s_camera_hint, on_camera_hint_clicked, LV_EVENT_CLICKED, NULL);
+ #endif
+@@ -2874,7 +2879,9 @@ static void build_overlays(void)
+         lv_obj_set_style_text_align(s_end_hint_lbl, LV_TEXT_ALIGN_CENTER, 0);
+         lv_obj_align(s_talk_hint_lbl, t->align, t->x + (t->x < 0 ? -CALL_HINT_OUT : CALL_HINT_OUT), t->y + 36);
+         lv_obj_align(s_end_hint_lbl, k->align, k->x + (k->x < 0 ? -CALL_HINT_OUT : CALL_HINT_OUT), k->y + 36);
+-        lv_label_set_text(s_end_hint_lbl, "End call");
++        const char *end_hint = muse_lang_menu("End call");
++        lv_label_set_text(s_end_hint_lbl, end_hint);
++        lv_obj_set_style_text_font(s_end_hint_lbl, muse_lang_label_font(end_hint, &lv_font_montserrat_14), 0);
+         lv_obj_add_flag(s_talk_hint_lbl, LV_OBJ_FLAG_HIDDEN);
+         lv_obj_add_flag(s_end_hint_lbl, LV_OBJ_FLAG_HIDDEN);
+ #endif
+@@ -2902,11 +2909,11 @@ static void build_overlays(void)
+     lv_obj_add_flag(s_notify_card, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_HIDDEN);
+     lv_obj_add_event_cb(s_notify_card, on_notify_clicked, LV_EVENT_CLICKED, NULL);
+ 
+-    s_notify_title = make_label(s_notify_card, font_pick(&lv_font_montserrat_20, FONT_COMPACT), COLOR_ACCENT);
++    s_notify_title = make_label(s_notify_card, muse_lang_montserrat(font_pick(&lv_font_montserrat_20, FONT_COMPACT)), COLOR_ACCENT);
+     lv_obj_set_width(s_notify_title, lv_pct(100));
+     lv_label_set_long_mode(s_notify_title, LV_LABEL_LONG_MODE_WRAP);
+     lv_obj_remove_flag(s_notify_title, LV_OBJ_FLAG_CLICKABLE);
+-    lv_label_set_text(s_notify_title, "MUSE NOTIFICATION");
++    lv_label_set_text(s_notify_title, muse_lang_menu("MUSE NOTIFICATION"));
+ 
+     s_notify_msg = make_label(s_notify_card, font_pick(&lv_font_montserrat_20, FONT_COMPACT), COLOR_LIT);
+     lv_obj_set_width(s_notify_msg, lv_pct(100));
+@@ -2915,9 +2922,9 @@ static void build_overlays(void)
+     lv_obj_remove_flag(s_notify_msg, LV_OBJ_FLAG_CLICKABLE);
+     lv_label_set_text(s_notify_msg, "");
+ 
+-    s_notify_footer = make_label(s_notify_card, font_pick(&lv_font_montserrat_14, FONT_COMPACT), COLOR_DIM);
++    s_notify_footer = make_label(s_notify_card, muse_lang_montserrat(font_pick(&lv_font_montserrat_14, FONT_COMPACT)), COLOR_DIM);
+     lv_obj_remove_flag(s_notify_footer, LV_OBJ_FLAG_CLICKABLE);
+-    lv_label_set_text(s_notify_footer, "Tap to dismiss");
++    lv_label_set_text(s_notify_footer, muse_lang_menu("Tap to dismiss"));
+ #endif
+ 
+ #if CONFIG_MUSE_HATCH
+@@ -3398,10 +3405,11 @@ static void update_chrome(float now)
+     } else if (let_go) {
+         /* What happens if it isn't: the power chip's long press is ROM
+          * download mode (the physical recovery tier, kept as it is). */
+-        const char *hint = s_small ? "Power on" : "4 s starts update mode";
+-        if (strcmp("Let go", lv_label_get_text(s_pair_code)) != 0 || strcmp(hint, lv_label_get_text(s_pair_hint)) != 0) {
+-            lv_label_set_text(s_pair_code, "Let go");
+-            lv_label_set_text(s_pair_title, "Power");
++        const char *hint = s_small ? muse_lang_menu("Power on") : muse_lang_menu("4 s starts update mode");
++        const char *let_go = muse_lang_menu("Let go");
++        if (strcmp(let_go, lv_label_get_text(s_pair_code)) != 0 || strcmp(hint, lv_label_get_text(s_pair_hint)) != 0) {
++            lv_label_set_text(s_pair_code, let_go);
++            lv_label_set_text(s_pair_title, muse_lang_menu("Power"));
+             lv_label_set_text(s_pair_hint, hint);
+         }
+     } else if (b.passkey || confirm) {
+@@ -4032,6 +4040,11 @@ static void volume_watch(void)
+     if (!by) {
+         return;
+     }
++    /* The source line comes from muse_vol_show.h (not scanned by the language
++     * test): name the keys here so the caption, call hint and volume slider
++     * all show the screen language's text. */
++    by = !strcmp(by, "Set by phone") ? muse_lang_menu("Set by phone")
++       : !strcmp(by, "Set by bench") ? muse_lang_menu("Set by bench") : by;
+ #if CONFIG_MUSE_GADGET_BLE_LIVE_CALL
+     if (muse_call_volume_by(by)) {
+         return;
+diff --git a/esp32/components/muse/muse_vdec.c b/esp32/components/muse/muse_vdec.c
+index 40db525..4ebe145 100644
+--- a/esp32/components/muse/muse_vdec.c
++++ b/esp32/components/muse/muse_vdec.c
+@@ -16,6 +16,7 @@
+ #include "muse_vdec.h"
+ 
+ #include <stdatomic.h>
++#include <stdint.h>
+ #include <stdlib.h>
+ #include <string.h>
+ 
+@@ -228,6 +229,19 @@ static size_t sps_bytes(const seqParamSet_t *sps)
+     return dec_bytes((sps->numRefFrames > 1 ? sps->numRefFrames : 1) + 1, mbs, mbs);
+ }
+ 
++size_t muse_vdec_max_bytes(int max_w, int max_h, unsigned max_refs)
++{
++    /* Fail closed, and keep dec_bytes inside a 32-bit size_t: at 4096 a side
++     * it stays under 64 MB. No stream this SDK opens comes close. */
++    if (max_w <= 0 || max_h <= 0 || max_w > 4096 || max_h > 4096) {
++        return SIZE_MAX;
++    }
++    /* The coded size muse_vdec_open allows, as there. */
++    size_t mw = (size_t)(max_w + 15) / 16, mh = (size_t)(max_h + 15) / 16;
++    size_t mbs = (mw + 2 > 12 ? mw + 2 : 12) * (mh + 2 > 6 ? mh + 2 : 6);
++    return dec_bytes((max_refs > 1 ? max_refs : 1) + 1, mbs, mbs);
++}
++
+ /* No parameter sets active (a new decoder, or one whose activation failed):
+  * its next slice, IDR or not, activates them and allocates (tinyh264's first
+  * activation, h264bsdActivateParamSets). */
+diff --git a/esp32/components/muse/muse_vdec.h b/esp32/components/muse/muse_vdec.h
+index a353381..6d44daa 100644
+--- a/esp32/components/muse/muse_vdec.h
++++ b/esp32/components/muse/muse_vdec.h
+@@ -112,6 +112,12 @@ typedef enum {
+  * unit without one, as a bottom band may come), each read as tinyh264 reads
+  * it, without touching au. */
+ muse_vdec_sps_t muse_vdec_sps_needs(const uint8_t *au, uint32_t len, muse_vdec_needs_t *out);
++/* The most an H.264 decoder opened for max_w x max_h and limited to max_refs
++ * references allocates, counted as muse_vdec_sps_needs counts a set: the coded
++ * picture muse_vdec_open allows (cropping padding and its floor included),
++ * max(max_refs, 1) + 1 pictures. For admission before a sequence parameter
++ * set is in hand; a set in hand gives the tighter muse_vdec_sps_needs. */
++size_t muse_vdec_max_bytes(int max_w, int max_h, unsigned max_refs);
+ /* What an H.264 decoder holds and may come to hold, each counted as
+  * muse_vdec_sps_needs counts a set. */
+ typedef struct {
+diff --git a/esp32/components/muse/muse_video.c b/esp32/components/muse/muse_video.c
+index 5fab26e..5c27585 100644
+--- a/esp32/components/muse/muse_video.c
++++ b/esp32/components/muse/muse_video.c
+@@ -15,6 +15,7 @@
+  */
+ #include "sdkconfig.h"
+ #include "muse_video.h"
++#include "muse_lang.h"
+ #if CONFIG_MUSE_GADGET_BLE_LIVE_CALL
+ #include "muse_subs.h"
+ #endif
+@@ -4004,7 +4005,9 @@ static void build(void)
+     s_title = lv_label_create(s_root);
+     lv_obj_set_style_text_font(s_title, &lv_font_montserrat_20, 0);
+     lv_obj_set_style_text_color(s_title, lv_color_hex(0xa77dff), 0);
+-    lv_label_set_text(s_title, "PHONE CAMERA");
++    const char *title = muse_lang_menu("PHONE CAMERA");
++    lv_label_set_text(s_title, title);
++    lv_obj_set_style_text_font(s_title, muse_lang_label_font(title, &lv_font_montserrat_20), 0);
+     lv_obj_align(s_title, LV_ALIGN_CENTER, 0, -24);
+     s_caption = lv_label_create(s_root);
+     lv_obj_set_style_text_font(s_caption, &lv_font_montserrat_20, 0);
+diff --git a/esp32/components/muse/muse_voice.c b/esp32/components/muse/muse_voice.c
+index 3acca03..0680035 100644
+--- a/esp32/components/muse/muse_voice.c
++++ b/esp32/components/muse/muse_voice.c
+@@ -1184,6 +1184,10 @@ static bool hatch_reply(bool *delivered, const char *opening, bool note)
+     float progress = 0;
+     int64_t t0 = esp_timer_get_time();
+     int64_t last_audio_us = t0;
++    /* Temporary TTS level diagnostics (remove after the silent-reply bug is found). */
++    int tts_frames = 0;
++    float tts_db_max = -100.0f;
++    float tts_db_sum = 0.0f;
+     *delivered = false;
+     for (;;) {
+         muse_state_poke();   /* an active turn is activity: no auto-sleep mid-reply (#286) */
+@@ -1262,6 +1266,14 @@ static bool hatch_reply(bool *delivered, const char *opening, bool note)
+         size_t n = muse_hatch_turn_read(buf, MUSE_AUDIO_CHUNK, speaking || done ? 0 : 20);
+         if (n) {
+             atomic_store(&s_reply_waiting, false);
++            /* Temporary: log the first frame and every 20th, and keep reply-wide max/avg. */
++            float db = muse_audio_dbfs(buf, n);
++            if (db > tts_db_max) tts_db_max = db;
++            tts_db_sum += db;
++            tts_frames++;
++            if (!speaking || tts_frames % 20 == 0) {
++                ESP_LOGI(TAG, "tts frame %d: %.1f dBFS (max %.1f)", tts_frames, db, tts_db_max);
++            }
+             if (!speaking) {
+                 speaking = true;
+                 muse_state_set_mode(MUSE_MODE_SPEAKING);
+@@ -1317,6 +1329,9 @@ static bool hatch_reply(bool *delivered, const char *opening, bool note)
+     muse_wakeword_set_playback(false);
+     ESP_LOGI(TAG, "muse reply: %.2fs of audio, %.2fs total", (double)played / MUSE_AUDIO_RATE,
+              (esp_timer_get_time() - t0) / 1e6);
++    /* Temporary: -100 dBFS peak means the received PCM was all zeros. */
++    ESP_LOGI(TAG, "tts level summary: %d frames, peak %.1f dBFS, avg %.1f dBFS",
++             tts_frames, tts_db_max, tts_frames ? tts_db_sum / tts_frames : -100.0f);
+     if (incomplete[0]) {
+         /* A capped reply says so (#115), and the caption stays up. */
+         ESP_LOGW(TAG, "muse: %s", incomplete);
+diff --git a/esp32/devices/sdkconfig.muse-cjk b/esp32/devices/sdkconfig.muse-cjk
+index 8edc5aa..903f0da 100644
+--- a/esp32/devices/sdkconfig.muse-cjk
++++ b/esp32/devices/sdkconfig.muse-cjk
+@@ -16,3 +16,4 @@
+ # for a board with the Muse UI, loaded after its own overlay:
+ #   MUSE_CJK=1 tools/muse/board.sh build|flash <board>
+ CONFIG_MUSE_CJK_FONT=y
++CONFIG_MUSE_UI_LANG_ZH=y
+diff --git a/esp32/main/avatar_identity.c b/esp32/main/avatar_identity.c
+index 327e3bf..d20e456 100644
+--- a/esp32/main/avatar_identity.c
++++ b/esp32/main/avatar_identity.c
+@@ -16,9 +16,11 @@
+ #include <stdio.h>
+ #include <string.h>
+ 
+-/* The light variant when it is a valid URL, else the dark one. */
++/* Prefer the dark variant (avatar on black, matching the round screen) when
++ * it is a valid URL, else fall back to the light one. Mirrors upstream #795
++ * for builds without MUSE_AVATAR_WHITE_MATTE (our configuration). */
+ const char *avatar_identity_pick_url(const cJSON *urls, size_t cap) {
+-    static const char *const appearances[] = {"light", "dark"};
++    static const char *const appearances[] = {"dark", "light"};
+     for (size_t i = 0; i < sizeof(appearances) / sizeof(appearances[0]); i++) {
+         const cJSON *url = cJSON_GetObjectItemCaseSensitive(urls, appearances[i]);
+         if (cJSON_IsString(url) && avatar_identity_url_ok(url->valuestring, cap)) return url->valuestring;
+diff --git a/esp32/main/avatar_sync.c b/esp32/main/avatar_sync.c
+index 2b474b5..7190103 100644
+--- a/esp32/main/avatar_sync.c
++++ b/esp32/main/avatar_sync.c
+@@ -213,10 +213,21 @@ static bool s_reload;
+  * WebP allocator. Keep their existing 16 KiB allowance for every attempt. */
+ #define AVATAR_WORKSPACE (16u * 1024u)
+ 
++/* A clip yielding to sync keeps its last frame on screen. A decode or matte
++ * attempt can't know its peak up front, so its frame goes before one (the
++ * still shows until playback resumes); a request goes without it only when
++ * the frame is what leaves it short of room. */
++static bool motion_drop_frame(void) {
++#if CONFIG_MUSE_AVATAR_ANIMATIONS
++    return muse_avatar_motion_drop_frame();
++#else
++    return false;
++#endif
++}
+ /* pending: bytes still to be allocated outside the WebP allocator; held: bytes
+  * already allocated outside it (the encoded still), which free PSRAM already
+  * leaves out. Both count against the peak. */
+-static size_t allocation_budget_held(size_t pending, size_t held) {
++static size_t budget_once(size_t pending, size_t held) {
+     /* Only the worker allocates WebP/matte buffers; UI readers may free old
+      * pinned images. Read free BEFORE live so a concurrent release cannot be
+      * counted once as retained bytes and again as newly free PSRAM. */
+@@ -231,6 +242,10 @@ static size_t allocation_budget_held(size_t pending, size_t held) {
+     avatar_webp_set_budget(budget); /* zero fails closed, never an unlimited limit */
+     return budget;
+ }
++static size_t allocation_budget_held(size_t pending, size_t held) {
++    motion_drop_frame();
++    return budget_once(pending, held);
++}
+ static size_t allocation_budget(size_t pending) { return allocation_budget_held(pending, 0); }
+ #if CONFIG_SPIRAM_FETCH_INSTRUCTIONS && CONFIG_SPIRAM_RODATA && CONFIG_FREERTOS_TASK_CREATE_ALLOW_EXT_MEM
+ #define AVATAR_TASK_CAPS (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
+@@ -243,6 +258,8 @@ static size_t allocation_budget(size_t pending) { return allocation_budget_held(
+ #define CACHE_META_TMP "/files/.muse-avatar-v1/metadata.tmp"
+ static void worker_kick(void);
+ static void *request_alloc(size_t n);
++static void motion_yield_begin(void);
++static void motion_yield_end(void);
+ static void request_yield(void);
+ static bool probe_stop(uintptr_t unused) { (void)unused; return false; }
+ 
+@@ -270,7 +287,9 @@ static void probe_task(void *arg) {
+     const avatar_request_ops_t ops = {noise_ctrl_req_open_gadget_api, noise_ctrl_req_cancel,
+                                       request_alloc, heap_caps_free, esp_timer_get_time,
+                                       request_yield, probe_stop, NULL};
++    motion_yield_begin();
+     avatar_response_t *r = avatar_request_get(AVATAR_IDENTITY_PATH, NULL, IDENTITY_MAX, 0, &ops);
++    motion_yield_end();
+     cJSON *root = r && r->status == 200 ? cJSON_ParseWithLength((const char *)r->body, r->len) : NULL;
+     cJSON *shape = root ? schema(root, 0) : NULL;
+     char *json = shape ? cJSON_PrintUnformatted(shape) : NULL;
+@@ -408,7 +427,7 @@ static bool matte_image(image_t *image) {
+     return true;
+ }
+ #endif
+-static bool busy(void) {
++static bool busy_with_reserve(size_t reserve) {
+     muse_mode_t mode = muse_state_mode(NULL);
+ #if CONFIG_MUSE_VIDEO
+     if (muse_video_is_open()) return true;
+@@ -418,22 +437,83 @@ static bool busy(void) {
+ #endif
+     return muse_voice_in_call() || mode == MUSE_MODE_LISTENING || mode == MUSE_MODE_SPEAKING ||
+            mode == MUSE_MODE_THINKING || image_fetch_busy() ||
+-           heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) < 48 * 1024 ||
++           heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) < reserve ||
+            !noise_tx_has_dma_headroom(NULL) || !noise_tx_has_contiguous_dma_headroom();
+ }
++static bool busy(void) { return busy_with_reserve(48 * 1024); }
+ static bool cancelled(unsigned generation) {
+     return generation != atomic_load(&s_generation) || atomic_load(&s_source) != MUSE_AVATAR_PERSONAL;
+ }
+ 
+ static void *request_alloc(size_t n) {
+-    size_t free = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
+-    if (!n || free <= AVATAR_RESERVE || n > free - AVATAR_RESERVE) return NULL;
+-    void *p = heap_caps_malloc(n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+-    if (p && heap_caps_get_free_size(MALLOC_CAP_SPIRAM) < AVATAR_RESERVE) {
+-        heap_caps_free(p); p = NULL;
++    for (int attempt = 0; n; attempt++) {
++        size_t free = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
++        if (free > AVATAR_RESERVE && n <= free - AVATAR_RESERVE) {
++            void *p = heap_caps_malloc(n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
++            if (p && heap_caps_get_free_size(MALLOC_CAP_SPIRAM) >= AVATAR_RESERVE) return p;
++            heap_caps_free(p);
++        }
++        if (attempt || !motion_drop_frame()) break;   /* once more without a yielding clip's kept frame */
+     }
+-    return p;
++    return NULL;
+ }
++/* Clip playback holds PSRAM down to its 512 KiB floor, below this file's
++ * 1 MiB reserve: without a yield, the identity request itself is refused
++ * while a clip loops and sync backs off for up to an hour. Ask the clip
++ * worker to release its decoder, pack and scratch for each allocating
++ * attempt; one RGB frame stays published unless an attempt needs its room
++ * (motion_drop_frame), and playback resumes after. */
++static void motion_yield_begin(void) {
++#if CONFIG_MUSE_AVATAR_ANIMATIONS
++    muse_avatar_motion_yield(true);
++#endif
++}
++static void motion_yield_end(void) {
++#if CONFIG_MUSE_AVATAR_ANIMATIONS
++    muse_avatar_motion_yield(false);
++#endif
++}
++/* A due refresh must be able to park a looping clip before checking the full
++ * internal RAM reserve. Otherwise the S3-18 worker can hold sync below it
++ * indefinitely. On success the caller owns one yield until sync finishes. */
++static bool begin_refresh(int64_t *next) {
++#if CONFIG_MUSE_BOARD_WAVESHARE_S3_18 && CONFIG_MUSE_AVATAR_ANIMATIONS
++    /* The voice, UI and DMA checks first; then internal RAM, which a playing
++     * clip's worker can hold under the reserve (its stack, task and the
++     * decoder's small blocks), so park it rather than wait. With no clip
++     * playing there is nothing to give back: retry as usual. */
++    if (busy_with_reserve(0)) return false;
++    if (busy() && !muse_avatar_motion_playing()) return false;
++    motion_yield_begin();
++    if (busy() || muse_state_asleep()) {
++        motion_yield_end();
++        /* A deferred task deletion or another allocation can leave us short.
++         * Avoid interrupting playback on every pass through the worker. */
++        *next = esp_timer_get_time() + 30000000;
++        return false;
++    }
++#else
++    (void)next;
++    if (busy()) return false;
++    motion_yield_begin();
++#endif
++    return true;
++}
++#if CONFIG_MUSE_AVATAR_WHITE_MATTE
++/* Matting the still (matte_image) takes its mask and queue at once, the
++ * matted copy only after the queue goes, past the reserve and workspace. A
++ * retry yields only when the clip's memory makes the difference: one that
++ * can't fit either way would stop the clip every minute for nothing. */
++static bool matte_yield(void) {
++#if CONFIG_MUSE_AVATAR_ANIMATIONS
++    const image_t *image = s_image;
++    size_t count = image ? (size_t)image->view.data.width * image->view.data.height : 0;
++    return count && muse_avatar_motion_frees(count * 5 + sizeof(image_t) + AVATAR_RESERVE + AVATAR_WORKSPACE);
++#else
++    return false;
++#endif
++}
++#endif
+ static bool request_stop(uintptr_t generation) { return cancelled((unsigned)generation) || muse_state_asleep() || busy(); }
+ static void request_yield(void) { vTaskDelay(pdMS_TO_TICKS(20)); }
+ /* Every avatar request goes to the VM's Gadget API, and its reply keeps its ETag. */
+@@ -909,7 +989,7 @@ static void worker_task(void *arg) {
+         if (jobs & JOB_CLEAR) { publish(NULL); cache_clear(); memset(&s_identity, 0, sizeof(s_identity)); loaded = true; next = 0; }
+         if (source == MUSE_AVATAR_BUILTIN) { publish(NULL); memset(&s_identity, 0, sizeof(s_identity)); atomic_store(&s_status, "Built-in"); break; }
+         if (s_have_binding && !loaded && !busy() && esp_timer_get_time()>=next_cache) {
+-            loaded=cache_load();
++            motion_yield_begin();loaded=cache_load();motion_yield_end();
+             if(loaded)cache_wait=1;
+             else {
+                 next_cache=esp_timer_get_time()+(int64_t)cache_wait*1000000;
+@@ -919,7 +999,10 @@ static void worker_task(void *arg) {
+ #if CONFIG_MUSE_AVATAR_WHITE_MATTE
+         if(s_have_binding && s_image && s_image->matte_pending && !muse_state_asleep() && !busy() &&
+            esp_timer_get_time()>=next_matte) {
++            bool yield=matte_yield();
++            if(yield)motion_yield_begin();
+             bool done=retry_matte(generation);
++            if(yield)motion_yield_end();
+             next_matte=esp_timer_get_time()+(int64_t)matte_retry*1000000;
+             matte_retry=done?1:matte_retry<30?matte_retry*2:60;
+         }
+@@ -929,12 +1012,13 @@ static void worker_task(void *arg) {
+         if (online && !connected) { next = 0; atomic_fetch_or(&s_jobs, JOB_BINDING); }
+         connected = online;
+         if (!s_have_binding) atomic_store(&s_status, "Waiting for Muse");
+-        if (s_have_binding && online && !muse_state_asleep() && !busy() &&
+-            (esp_timer_get_time() >= next || (jobs & JOB_REFRESH))) {
++        if (s_have_binding && online && !muse_state_asleep() &&
++            (esp_timer_get_time() >= next || (jobs & JOB_REFRESH)) && begin_refresh(&next)) {
+             atomic_store(&s_status, "Updating");
+             bool pending = false;
+             unsigned retry_after = 0;
+             bool ok = sync_once(generation, &pending, &retry_after);
++            motion_yield_end();
+             unsigned wait = avatar_identity_pending_wait(&pending_streak, pending, retry_after);
+             if (ok) {
+                 loaded = true; atomic_fetch_add(&s_completions, 1); retry_s = 60; next = esp_timer_get_time() + 900000000;
+diff --git a/esp32/tests/test_muse_lang.py b/esp32/tests/test_muse_lang.py
+index d61d1fb..62cef72 100644
+--- a/esp32/tests/test_muse_lang.py
++++ b/esp32/tests/test_muse_lang.py
+@@ -37,7 +37,10 @@ GADGET_NAME = "MuseGadget-A1B2C3"
+ # Each language's tables, and the Montserrat letter fonts its menu falls back on.
+ LANGUAGES = {
+     "vi": ("#if CONFIG_MUSE_UI_LANG_VI\n", "#elif CONFIG_MUSE_UI_LANG_PT_BR\n", "muse_font_vi", (12, 14, 20, 28)),
+-    "pt_br": ("#elif CONFIG_MUSE_UI_LANG_PT_BR\n", "#endif /* language tables */", "muse_font_pt", (12, 14, 16, 20, 28)),
++    "pt_br": ("#elif CONFIG_MUSE_UI_LANG_PT_BR\n", "#elif CONFIG_MUSE_UI_LANG_ZH\n", "muse_font_pt", (12, 14, 16, 20, 28)),
++    # The Chinese menu falls back to the caption CJK font at every Montserrat
++    # size, so there is no per-size letter font to check.
++    "zh": ("#elif CONFIG_MUSE_UI_LANG_ZH\n", "#endif /* language tables */", "muse_font_cjk", ()),
+ }
+ 
+ 
+@@ -79,7 +82,7 @@ class LangTest(unittest.TestCase):
+                 self.assertEqual(CONVERSION.findall(text), CONVERSION.findall(en), f"{name}: {en!r}")
+ 
+     def test_captions_fit_the_vn_band(self) -> None:
+-        values = {"%s": GADGET_NAME, "%d": "100", "%.1f": "12.3", "%%": "%"}
++        values = {"%s": GADGET_NAME, "%d": "100", "%02d": "05", "%.1f": "12.3", "%%": "%"}
+         for en, text in self.tables["MESSAGES"]:
+             shown = CONVERSION.sub(lambda m: values[m.group(0)], text)
+             self.assertLessEqual(len(shown), VN_BAND_COLUMNS, f"{en!r}: {shown!r}")
+@@ -113,5 +116,25 @@ class PortugueseLangTest(LangTest):
+             self.assertTrue(text.isascii(), en)
+ 
+ 
++class ChineseLangTest(LangTest):
++    lang = "zh"
++
++    def test_every_letter_is_in_the_fonts(self) -> None:
++        def glyphs(name: str) -> set[int]:
++            font = (MUSE / "fonts" / name).read_text(encoding="utf-8")
++            return {int(cp, 16) for cp in re.findall(r"/\* U\+([0-9A-F]+) ", font)}
++
++        latin = glyphs("muse_font_latin_16.c")
++        # Kconfig picks Unifont or Noto at run time, so both must draw the text.
++        cjk = glyphs("muse_font_cjk_16.c") & glyphs("muse_font_cjk_noto_16.c")
++        for name, entries in self.tables.items():
++            for en, text in entries:
++                missing = sorted(
++                    {c for c in text if ord(c) <= 0x7E and ord(c) not in latin}
++                    | {c for c in text if ord(c) > 0x7E and ord(c) not in cjk}
++                )
++                self.assertEqual(missing, [], f"{name}: {text!r}")
++
++
+ if __name__ == "__main__":
+     unittest.main()
+diff --git a/web-flasher/i18n.js b/web-flasher/i18n.js
+index 906bf52..29a04c9 100644
+--- a/web-flasher/i18n.js
++++ b/web-flasher/i18n.js
+@@ -380,6 +380,169 @@ export const STRINGS = Object.freeze({
+     "note.reterminal-sticky": "書き込みには約3分かかります。タブを前面に表示したままにしてください。MuseはSeeedの工場出荷時ファームウェアを上書きします。あとから元に戻せるよう、事前にフラッシュメモリをバックアップしてください：`python -m esptool --chip esp32s3 -p PORT read-flash 0 ALL sticky-factory.bin`",
+     "note.muse-opengnd-sku01": "MuseはS1の工場出荷時パーティションを残し、このページはS1を消去（イレース）しません。事前に、Gitのチェックアウトの外にある非公開フォルダへフラッシュメモリをバックアップしてください：`BK=~/.local/share/muse-gadgets/backups && install -d -m 700 \"$BK\" && (umask 077; python -m esptool --chip esp32s3 -p PORT read-flash 0 0x1000000 \"$BK/opengnd-s1-backup.bin\")`",
+   }),
++  zh: Object.freeze({
++    "page.title": "Muse 设备网页刷机工具",
++    "page.lede": "从桌面版 Chrome 或 Edge 直接把开源 Muse Gadget 固件刷进你的 ESP32 开发板。",
++    "page.noscript": "网页刷机工具需要 JavaScript。请开启它，然后使用桌面版 Chrome 或 Edge。",
++    "lang.label": "语言",
++    "token.heading": "SDK token",
++    "token.change": "修改",
++    "token.clear": "清除",
++    "token.intro.before": "设备需要你的 SDK token 才能配对。请从 ",
++    "token.intro.after": " 获取（账户 > SDK tokens）。安装后它会通过 USB 发送给设备，并在固件更新后一直保留。",
++    "token.label": "SDK token",
++    "token.invalid": "这不是有效的 SDK token。请从 gadgets.muse.ai 重新复制。",
++    "token.remember": "在此电脑上记住这个 token",
++    "token.forgetSaved": "忘记已保存的 token",
++    "token.rememberNote": "默认关闭，只有勾选后才会开启。开启后，当 token 成功送达设备，页面会把它以明文形式保存在此浏览器的本地存储中，因此任何使用这台电脑上该浏览器配置文件的人都能读取它。取消勾选或点击“忘记已保存的 token”即可删除。",
++    "install.heading": "安装",
++    "install.board": "开发板",
++    "install.allPorts": "显示所有串口，而不只是这块板的 USB 设备",
++    "install.noToken": "你还没有输入 SDK token。不输入也能安装，但设备在没有 token 前无法配对。",
++    "install.button": "连接并安装",
++    "install.unsupported": "你的浏览器不支持 Web Serial。请使用桌面版 Chrome 或 Edge。",
++    "install.notAllowed": "Web Serial 需要安全（https）连接。",
++    "install.note": "安装期间请让此标签页保持在前台。更新会保留你的配对信息、Wi-Fi 设置和 token。固件写入后，页面会检查设备运行的版本、发送你的 token 并显示“完成”；之后在 Muse 应用里设置设备即可。",
++    "install.dialogLanguage": "安装器窗口为英文显示。",
++    "install.holdsPort": "下方的“设备设置”正连接到一台设备。请先在那里断开连接再安装。",
++    "install.noManifest": "此页面无法加载该开发板的构建文件，因此无法安装。请刷新页面重试。",
++    "install.noBoards": "此页面无法加载开发板列表，因此无法安装。请刷新页面重试。",
++    "install.dialogFailed": "安装器无法加载，此页面无法安装。请刷新页面重试。",
++    "install.written": "写入完成，正在检查设备版本…",
++    "install.checking": "正在检查设备版本…",
++    "install.noVersion": "固件已写入，但设备没有上报版本号，因此无法确认更新。请拔下设备再插入，然后使用“已安装？”下的“检查版本”。",
++    "install.noVersionBecause": "固件已写入，但此页面无法检查设备版本（{error}）。请拔下设备再插入，然后使用“已安装？”下的“检查版本”。",
++    "install.portNotClosed": "固件已写入，但安装器的串口没有关闭，因此此页面无法检查版本或发送 token。请拔下设备再插入，然后使用“已安装？”下的“检查版本”和“向设备发送 token”。",
++    "install.wrongVersion": "更新未生效：设备报告的是 {version}，而不是 {expected}。请重新安装。",
++    "install.wrongVersionUnknown": "更新未生效：设备报告的版本 {version} 与此页面的版本不一致。请重新安装。",
++    "install.needToken": "安装并检查完成：设备运行 {version}。现在在步骤 1 输入你的 SDK token，然后在“已安装？”下发送。",
++    "install.sendingToken": "设备运行 {version}。正在发送你的 SDK token…",
++    "install.tokenFailed": "{version} 已安装并检查，但你的 SDK token 发送失败：{error}",
++    "install.done": "完成。设备运行 {version}，并已带上你的 token 重启；请在 Muse 应用里设置它。",
++    "stop.cancelled": "没有安装任何内容；设备仍运行 {version}。",
++    "stop.cancelledUnknown": "没有安装任何内容；设备仍运行原有固件。",
++    "stop.failed": "更新在完成前中止。没有安装任何内容；设备仍运行 {version}。",
++    "stop.failedUnknown": "更新在完成前中止。没有安装任何内容；设备仍运行原有固件。",
++    "stop.erased": "更新在完成前中止：设备的闪存已被擦除，且没有写入新固件，因此在重新安装前无法启动。",
++    "stop.partial": "更新在完成前中止：新固件只写入了一部分，设备可能无法启动。请保持连接并重新安装。",
++    "transfer.noTouch": "在显示“完成”之前，请勿拔下设备或触碰它。",
++    "transfer.wrist": "请先把手环从手腕上取下放好：移动可能唤醒它并导致更新中断。",
++    "log.save": "保存日志",
++    "log.note": "出问题了？保存此页面的日志并附在你的报告里。你的 token 只会以长度和指纹形式出现。",
++    "token.sending": "正在向设备发送 SDK token…",
++    "token.sent": "完成。设备已带上你的 token 重启；请在 Muse 应用里设置它。",
++    "token.openFailed": "无法打开串口（{error}）。请关闭占用它的其他标签页或程序，或拔下设备再插入后重试。",
++    "token.openDenied": "无法打开串口（{error}）。请刷新页面重试。",
++    "token.readFailed": "无法读取串口（{error}）。请拔下设备再插入后重试。",
++    "token.disconnected": "无法读取串口：端口一打开连接就断开了。请拔下设备再插入后重试。",
++    "token.unknownError": "未知错误",
++    "token.storedStalled": "设备已保存你的 token，但串口卡住了。请拔下设备释放端口，再插入并在 Muse 应用里设置它。",
++    "token.refusedStalled": "{error}串口也卡住了：请拔下设备释放端口，再插入后重试。",
++    "token.rejected": "设备提示这不是有效的 SDK token。",
++    "token.storeFailed": "设备无法保存 token（{answer}）。",
++    "token.writeTimeout": "串口写入卡住了。请拔下设备释放端口，再插入后重试。",
++    "version.writeTimeout": "串口写入卡住了。请拔下设备释放端口，再插入后重试。",
++    "token.noAnswer": "设备没有应答。请确认它运行的是此页面的固件，并且你选的是它的控制台端口。若仍无应答，请拔下再插入后重试。",
++    "token.noAnswerTryOther": "设备在此端口没有应答。有些板子（如 SenseCAP Watcher）会显示两个同名的串口：请再按一次“向设备发送 token”并选择另一个（通常是编号较大的那个）。若两个都无应答，请拔下设备再插入后重试。",
++    "already.summary": "已经装好了？发送 token 或检查版本",
++    "already.note": "适用于运行此页面固件的设备。出现提示时请选择它的端口。",
++    "already.send": "向设备发送 token",
++    "already.checkVersion": "检查版本",
++    "already.holds": "请先断开下方的“设备设置”。",
++    "already.needToken": "请先在步骤 1 输入你的 SDK token。",
++    "port.pickFailed": "无法打开端口选择器（{error}）。请刷新页面重试；若反复出现，请保存日志并报告。",
++    "port.stuck": "设备停止接收数据，因此此页面无法释放它的端口。请拔下设备再插入后重试。",
++    "version.asking": "正在向设备询问版本…",
++    "version.none": "设备没有上报版本号。请确认它运行的是此页面的固件，并且你选的是它的控制台端口。",
++    "version.openFailed": "无法打开串口（{error}）。请关闭占用它的其他标签页或程序后重试。",
++    "version.openDenied": "无法打开串口（{error}）。请刷新页面重试。",
++    "version.readFailed": "无法读取串口（{error}）。请拔下设备再插入后重试。",
++    "version.current": "此设备运行 {version}，正是此页面为 {board} 安装的版本。",
++    "version.other": "此设备运行 {version}。此页面为 {board} 安装的是 {expected}。",
++    "version.noBuild": "此设备运行 {version}。此页面没有 {board} 的构建文件。",
++    "version.noBoards": "此设备运行 {version}。此页面无法加载开发板列表，因此无法判断这是否就是它安装的 版本。",
++    "settings.summary": "设备设置",
++    "settings.intro": "通过 USB 读取并修改设备的屏幕与声音设置。适用于运行此页面固件、带 Muse 屏幕界面的开发板。出现提示时请选择它的端口。设备上其他设置和数据不会改变。",
++    "settings.connect": "连接到设备",
++    "settings.credentialSet": "是",
++    "settings.credentialNotSet": "否",
++    "settings.disconnect": "断开",
++    "settings.reload": "重新加载",
++    "setting.brightness": "亮度",
++    "setting.sleep": "自动息屏",
++    "setting.sleepUnit": "秒；0 表示常亮",
++    "setting.volume": "扬声器音量",
++    "setting.speaker": "扬声器",
++    "setting.speakerOn": "开启",
++    "setting.mic_gain": "麦克风增益",
++    "settings.save": "保存更改",
++    "settings.unsaved": "{count} 项未保存",
++    "settings.device": "{board} · {name} · 固件 {fw} · Wi-Fi {wifi}",
++    "settings.unknown": "未知",
++    "settings.all": "设备报告的全部状态",
++    "settings.reading": "正在读取设备设置…",
++    "settings.current": "这些是设备当前的设置。",
++    "settings.saving": "正在保存…",
++    "settings.saved": "已保存。设备确认了每一项更改。",
++    "settings.disconnected": "已断开连接。",
++    "settings.unplugged": "设备已被拔下。",
++    "settings.talkFailed": "无法与设备通信。请检查线缆后重试。",
++    "settings.saveFailed": "{setting}：{error}",
++    "settings.notSaved": "{setting}：无法保存。",
++    "error.KEY": "此页面无法修改该设置。",
++    "error.VALUE": "该值超出范围。",
++    "error.STATUS": "设备的状态信息无法理解。请刷新重试。",
++    "error.OPEN": "无法打开串口（{error}）。请关闭其他串口监视器后重试。",
++    "error.CONNECT_TIMEOUT": "设备没有应答。设置功能适用于运行此页面固件、带 Muse 屏幕界面的开发板；请确认选的是它的控制台端口，或拔下再插入后重试。",
++    "error.DISCONNECTED": "设备已被拔下。请重新连接。",
++    "error.NOT_CONNECTED": "请先连接设备。",
++    "error.TIMEOUT": "设备没有应答。请刷新以查看设置。",
++    "error.REJECTED": "设备不接受该值。",
++    "error.READBACK": "设备报告的值不一致。请刷新以查看设置。",
++    "error.CLOSED": "已断开连接。",
++    "error.CLOSE": "无法关闭串口（{error}）。请拔下设备再插入。",
++    "status.board": "开发板",
++    "status.chat": "USB 串聊",
++    "status.device.name": "名称",
++    "status.device.fw": "固件",
++    "status.device.battery": "电池（%）",
++    "status.device.wifi.on": "Wi-Fi 已开启",
++    "status.device.wifi.state": "Wi-Fi 状态",
++    "status.device.wifi.ssid": "Wi-Fi 网络",
++    "status.device.wifi.ip": "IP 地址",
++    "status.device.wifi.rssi": "Wi-Fi 信号（dBm）",
++    "status.device.hatch.host": "Muse 主机",
++    "status.device.hatch.vm": "Muse VM",
++    "status.device.hatch.token": "已有 Muse 凭证",
++    "status.device.hatch.state": "Muse 连接",
++    "status.device.link.paired": "已配对",
++    "status.device.link.state": "链路",
++    "status.device.volume": "扬声器音量（%）",
++    "status.device.speaker": "扬声器已开启",
++    "status.device.mic_gain": "麦克风增益（dB）",
++    "status.device.brightness": "亮度（%）",
++    "status.device.sleep": "自动息屏（秒）",
++    "status.device.last": "上一条命令",
++    "flash.tooSmall": "此构建需要 {needed} MB 闪存，但这块板只有 {size} MB。请确认选对了开发板；设备上的内容未被更改。",
++    "flash.noMinimum": "安装器不知道此构建需要多少闪存，因此未对开发板做任何更改。请刷新页面重新安装。",
++    "flash.notErased": "安装器在擦除前无法检查这块板的闪存，因此既没有擦除也没有写入。请拔下开发板再插入后重新安装。",
++    "footer.boot.before": "开发板没出现？有些板子需要在插入 USB 时按住 ",
++    "footer.boot.after": "。",
++    "footer.built.before": " 构建自 ",
++    "footer.built.after": "。",
++    "note.muse-waveshare-s3-175c": "安装前请确认你的板子是**1.75C（32 MB 闪存）**。不带 C 的 1.75 接线不同，但 USB 接口外观一样。",
++    "note.muse-sensecap-watcher": "请选择编号较大的**第二个** USB Dual_Serial 端口（第一个是摄像头芯片）。这块板刷机较慢，约 4 分钟，请保持标签页在前台。Muse 会覆盖每台 Watcher 独有的出厂数据，因此**请先备份**，且不要擦除设备：`esp32/tools/muse/paced_esptool.py --chip esp32s3 -p PORT read-flash 0x9000 0x32000 nvsfactory.bin`",
++    "note.muse-aipi": "Muse 会覆盖 AIPI 的出厂固件。为便于日后恢复，请先备份闪存：`python -m esptool --chip esp32s3 -p PORT read-flash 0 ALL aipi-factory.bin`",
++    "note.muse-m5stack-sticks3": "StickS3 出厂运行 UiFlow2，USB 串口被禁用，因此此页面看不到它。首次安装时，请按 SDK 中 `esp32/devices/README.md` 里的 **M5Stack StickS3** 步骤启用端口并备份闪存，然后立即在此页面安装（重启后会回到 UiFlow2）。之后的更新无需此步骤。",
++    "note.home-assistant-voice": "Muse 会覆盖 ESP32-S3 上的 ESPHome。XMOS 音频芯片的固件会保留。为便于日后恢复 ESPHome，请先备份闪存：`python -m esptool --chip esp32s3 -p PORT read-flash 0 ALL voice-pe-factory.bin`",
++    "note.muse-m5stack-stopwatch": "Muse 会覆盖 M5Stack 的出厂固件。为便于日后恢复，请先备份闪存：`python -m esptool --chip esp32s3 -p PORT read-flash 0 ALL stopwatch-factory.bin`",
++    "note.muse-m5stack-stickc-plus2": "Muse 会覆盖 M5Stack 的出厂固件。为便于日后恢复，请先备份闪存：`python -m esptool --chip esp32 -p PORT -b 230400 read-flash 0 0x800000 plus2.bin`",
++    "note.muse-m5stack-core2": "仅适用于 **Core2 v1.0**。v1.1 电源芯片不同，不受支持。可通过背面贴纸确认是哪一个。Muse 会覆盖 M5Stack 出厂固件，因此请先备份闪存：`python -m esptool --chip esp32 -p PORT -b 230400 read-flash 0 0x1000000 core2.bin`",
++    "note.muse-waveshare-s3-175": "安装前请确认你的板子是**不带 C 的 1.75**。1.75C 接线不同，但 USB 接口外观一样。",
++    "note.muse-waveshare-s3-216": "Muse 会覆盖 Waveshare 的出厂演示。为便于日后恢复，请先备份闪存：`python -m esptool --chip esp32s3 -p PORT -b 921600 read-flash 0 0x1000000 waveshare-2.16-factory.bin`",
++    "note.reterminal-sticky": "写入约需 3 分钟，请保持标签页在前台。Muse 会覆盖 Seeed 的出厂固件。为便于日后恢复，请先备份闪存：`python -m esptool --chip esp32s3 -p PORT read-flash 0 ALL sticky-factory.bin`",
++    "note.muse-opengnd-sku01": "Muse 会保留 S1 的出厂分区，此页面也不会擦除 S1。请先备份闪存到 Git 仓库之外的私有文件夹：`BK=~/.local/share/muse-gadgets/backups && install -d -m 700 \"$BK\" && (umask 077; python -m esptool --chip esp32s3 -p PORT read-flash 0 0x1000000 \"$BK/opengnd-s1-backup.bin\")`",
++  }),
+ });
+ 
+ export const LANGUAGES = Object.freeze(Object.keys(STRINGS));
+@@ -428,7 +591,7 @@ export function initLanguage({ storage, languages = [] } = {}) {
+   try {
+     saved = storage?.getItem(STORAGE_KEY) ?? null;
+   } catch {}
+-  current = LANGUAGES.includes(saved) ? saved : /^ja\b/i.test(languages[0] ?? "") ? "ja" : "en";
++  current = LANGUAGES.includes(saved) ? saved : /^zh\b/i.test(languages[0] ?? "") ? "zh" : /^ja\b/i.test(languages[0] ?? "") ? "ja" : "en";
+   return current;
+ }
+ 
+diff --git a/web-flasher/index.html b/web-flasher/index.html
+index 0c82483..310ddc7 100644
+--- a/web-flasher/index.html
++++ b/web-flasher/index.html
+@@ -136,6 +136,9 @@ limitations under the License.
+     :lang(ja) body, body:lang(ja) {
+       font-family: system-ui, -apple-system, "Segoe UI", "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Yu Gothic UI", Meiryo, "Noto Sans JP", sans-serif;
+     }
++    :lang(zh) body, body:lang(zh) {
++      font-family: system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", "Hiragino Sans GB", sans-serif;
++    }
+     .page-head { display: flex; align-items: flex-start; gap: 1rem; }
+     .page-head h1 { flex: 1; }
+     .lang { flex: none; display: flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; margin-top: 0.3rem; }
+@@ -153,12 +156,14 @@ limitations under the License.
+       <h1 data-i18n="page.title">Muse Gadget Web Flasher</h1>
+       <div class="lang" role="group" aria-label="Language" data-i18n-label="lang.label">
+         <button type="button" data-lang="en" lang="en" aria-pressed="true">EN</button>
++        <button type="button" data-lang="zh" lang="zh" aria-pressed="false">中文</button>
+         <button type="button" data-lang="ja" lang="ja" aria-pressed="false">日本語</button>
+       </div>
+     </header>
+     <p class="lede" data-i18n="page.lede">Flash the open source Muse Gadget firmware onto your ESP32 board, straight from Chrome or Edge on a desktop computer.</p>
+     <noscript>
+       <p class="warning" lang="en">The web flasher needs JavaScript. Turn it on and use Chrome or Edge on a desktop computer.</p>
++      <p class="warning" lang="zh">网页刷机工具需要 JavaScript。请开启它，然后使用桌面版 Chrome 或 Edge。</p>
+       <p class="warning" lang="ja">このWebフラッシャーにはJavaScriptが必要です。JavaScriptを有効にし、PCのChromeまたはEdgeをご利用ください。</p>
+     </noscript>
+ 
+diff --git a/web-flasher/tests/i18n.test.mjs b/web-flasher/tests/i18n.test.mjs
+index 24fcb9d..84dc6b2 100644
+--- a/web-flasher/tests/i18n.test.mjs
++++ b/web-flasher/tests/i18n.test.mjs
+@@ -49,12 +49,22 @@ const KEEP = [
+ ];
+ // The contributor's own Japanese says "serial chat" here.
+ const REWORDED = { "status.chat": ["USB"] };
++// A small stand-in mirroring the Japanese checks for the Chinese table.
++const zh = (fn) => () => {
++  setLanguage("zh");
++  try {
++    return fn();
++  } finally {
++    setLanguage("en");
++  }
++};
+ const decode = (text) =>
+   text.replace(/&gt;/g, ">").replace(/&lt;/g, "<").replace(/&quot;/g, '"').replace(/&amp;/g, "&");
+ const squash = (text) => text.replace(/\s+/g, " ");
+ 
+-test("every key is in both languages, and nothing else is", () => {
+-  assert.deepEqual(Object.keys(STRINGS.ja), Object.keys(STRINGS.en));
++test("every key is in every language, and nothing else is", () => {
++  assert.deepEqual(Object.keys(STRINGS.en), Object.keys(STRINGS.ja));
++  assert.deepEqual(Object.keys(STRINGS.zh), Object.keys(STRINGS.en));
+   for (const lang of LANGUAGES) {
+     for (const [key, value] of Object.entries(STRINGS[lang])) assert.equal(typeof value, "string", `${lang} ${key}`);
+   }
+@@ -72,6 +82,15 @@ test("placeholders, code, bold and untranslatable words match in Japanese", () =
+   }
+ });
+ 
++test("placeholders, code and bold match in Chinese", () => {
++  for (const [key, en] of Object.entries(STRINGS.en)) {
++    const zhText = STRINGS.zh[key];
++    assert.deepEqual(placeholders(zhText), placeholders(en), key);
++    assert.deepEqual(codeSpans(zhText), codeSpans(en), key);
++    assert.equal(zhText.split("**").length, en.split("**").length, key);
++  }
++});
++
+ test("every Japanese string is translated", () => {
+   // install.dialogLanguage is Japanese only (the installer is English); the
+   // footer's closing "." has no Japanese counterpart.
+@@ -88,6 +107,20 @@ test("every Japanese string is translated", () => {
+   }
+ });
+ 
++test("every Chinese string is translated", () => {
++  const CHINESE = /[\u4e00-\u9fff]/;
++  // Install dialog is English-only upstream; names, punctuation and
++  // placeholder-only templates have no Chinese characters to carry.
++  const noChinese = [
++    "install.dialogLanguage", "status.device.hatch.vm",
++    "token.heading", "token.label", "footer.boot.after", "footer.built.after", "settings.saveFailed",
++  ];
++  for (const [key] of Object.entries(STRINGS.en)) {
++    if (noChinese.includes(key)) continue;
++    assert.match(STRINGS.zh[key], CHINESE, key);
++  }
++});
++
+ test("every key the page and scripts use exists", () => {
+   const used = new Set();
+   for (const [, key] of html.matchAll(/data-i18n(?:-label)?="([^"]+)"/g)) used.add(key);
+@@ -120,7 +153,7 @@ test("the page's English is the table's, and no visible text bypasses it", () =>
+     .replace(leaf, "")
+     .replace(/<[^>]+>/g, " ");
+   const words = squash(decode(rest)).trim().split(" ").filter(Boolean);
+-  assert.deepEqual(words.sort(), ["1", "2", "BOOT", "EN", "gadgets.muse.ai", "main", "日本語"].sort());
++  assert.deepEqual(words.sort(), ["1", "2", "BOOT", "EN", "gadgets.muse.ai", "main", "中文", "日本語"].sort());
+ });
+ 
+ test("the no-JavaScript message is the table's, in both languages", () => {
+@@ -229,6 +262,7 @@ test("the choice persists; the browser's language counts only until one is made"
+   const storage = { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)) };
+   assert.equal(initLanguage({ storage, languages: ["en-US", "ja"] }), "en");
+   assert.equal(initLanguage({ storage, languages: ["ja-JP", "en"] }), "ja");
++  assert.equal(initLanguage({ storage, languages: ["zh-CN", "en"] }), "zh");
+   assert.equal(store.size, 0);   // detecting stores nothing
+   setLanguage("en", { storage });
+   assert.equal(store.get(STORAGE_KEY), "en");
