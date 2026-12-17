@@ -14,7 +14,7 @@ index fcf864a..014ec12 100644
      elseif(CONFIG_MUSE_CJK_FONT)
          list(APPEND srcs "fonts/muse_font_cjk_16.c")
 diff --git a/esp32/components/muse/Kconfig b/esp32/components/muse/Kconfig
-index 75e2100..e027fb5 100644
+index 75e2100..7b5a4b2 100644
 --- a/esp32/components/muse/Kconfig
 +++ b/esp32/components/muse/Kconfig
 @@ -85,6 +85,24 @@ menu "Muse"
@@ -62,7 +62,7 @@ index 75e2100..e027fb5 100644
      config MUSE_CJK_FONT_NOTO
          bool "Draw CJK captions with Noto Sans SC instead of Unifont"
          depends on MUSE_CJK_FONT && !MUSE_UI_FREEINK
-@@ -577,6 +608,49 @@ menu "Muse"
+@@ -577,6 +608,61 @@ menu "Muse"
              rarer characters and Korean show as boxes. Takes about 910 KB of
              flash, against about 1.2 MB. E-paper boards draw Unifont only.
  
@@ -104,6 +104,18 @@ index 75e2100..e027fb5 100644
 +            "voice.fish.ref=<id>". Kept only for build compatibility; leave
 +            empty. Never put a real reference_id in a public build.
 +
++    config MUSE_TTS_FISH_VOLUME_DB
++        int "Fish Audio cloned-voice loudness gain (dB)"
++        depends on MUSE_TTS_FISH
++        range -12 12
++        default 6
++        help
++            Value sent as prosody.volume in the Fish /v1/tts request. 0 keeps
++            the model's own level; positive values are louder, negative quieter.
++            Used only until a gain is stored on the device with the console
++            command "voice.fish.vol=<dB>", which wins at run time. +6 dB is a
++            safe boost for the cloned voice on the Waveshare 1.75C speaker.
++
 +    config MUSE_TTS_FISH_API_BASE
 +        string "Fish Audio API base URL"
 +        depends on MUSE_TTS_FISH
@@ -112,7 +124,7 @@ index 75e2100..e027fb5 100644
      config MUSE_LATIN_FONT
          bool "Show Vietnamese and other accented letters in captions"
          depends on MUSE_ENABLED && !MUSE_UI_FREEINK
-@@ -629,7 +703,7 @@ menu "Muse"
+@@ -629,7 +715,7 @@ menu "Muse"
              language you speak to it, and the serial console stays in
              English for the tools that read it. The button menu and the
              pairing card are translated; the touch boards' settings pages
@@ -121,7 +133,7 @@ index 75e2100..e027fb5 100644
  
          config MUSE_UI_LANG_EN
              bool "English"
-@@ -644,6 +718,15 @@ menu "Muse"
+@@ -644,6 +730,15 @@ menu "Muse"
              help
                  Also translates the touch boards' settings pages and the
                  latest-reply page.
@@ -934,7 +946,7 @@ index b84049c..2374fb7 100644
      "\"mime_type\":\"audio/wav\",\"filename\":\"voice_note.wav\",\"data_base64\":\""
  #define MUSE_HATCH_NOTE_TAIL "\"}]}"
 diff --git a/esp32/components/muse/muse_chat_session.cpp b/esp32/components/muse/muse_chat_session.cpp
-index 5dbbb09..3d3c6f3 100644
+index 5dbbb09..7a4d564 100644
 --- a/esp32/components/muse/muse_chat_session.cpp
 +++ b/esp32/components/muse/muse_chat_session.cpp
 @@ -65,6 +65,7 @@
@@ -963,7 +975,7 @@ index 5dbbb09..3d3c6f3 100644
      ESP_LOGI(TAG, "message %s done (%u chars)", m.id, (unsigned)m.len);
  }
  
-@@ -2853,6 +2862,145 @@ static bool has_reply_text(void)
+@@ -2853,6 +2862,147 @@ static bool has_reply_text(void)
  }
  #endif
  
@@ -1036,7 +1048,9 @@ index 5dbbb09..3d3c6f3 100644
 +        cJSON_AddNumberToObject(root, "top_p", 0.7);
 +        cJSON *prosody = cJSON_CreateObject();
 +        cJSON_AddNumberToObject(prosody, "speed", 1.0);
-+        cJSON_AddNumberToObject(prosody, "volume", 0);
++        /* Device volume is already at its max; the cloned voice itself needs
++         * a gain. Runtime override (voice.fish.vol) wins over build default. */
++        cJSON_AddNumberToObject(prosody, "volume", muse_settings_fish_volume_db());
 +        cJSON_AddItemToObject(root, "prosody", prosody);
 +        char *body = cJSON_PrintUnformatted(root);
 +        cJSON_Delete(root);
@@ -1109,7 +1123,7 @@ index 5dbbb09..3d3c6f3 100644
  static void start_tts(void)
  {
      if (s_turn.tts_msg >= 0) {
-@@ -2907,7 +3055,91 @@ static void start_tts(void)
+@@ -2907,7 +3057,91 @@ static void start_tts(void)
          m.pcm_frames = (uint32_t)(shown * MIC_RATE / TEXT_CHARS_PER_S);
          m.tts = TTS_ACTIVE;
          s_turn.tts_msg = i;
@@ -1224,10 +1238,10 @@ index b6528fe..ee5c23e 100644
      lv_label_set_text(s_slider_by, "");
      lv_obj_align(s_slider_by, LV_ALIGN_TOP_MID, 0,
 diff --git a/esp32/components/muse/muse_input.c b/esp32/components/muse/muse_input.c
-index e3d565f..2292551 100644
+index e3d565f..2275efa 100644
 --- a/esp32/components/muse/muse_input.c
 +++ b/esp32/components/muse/muse_input.c
-@@ -2137,6 +2137,40 @@ static void x25519_selftest_task(void *arg)
+@@ -2137,6 +2137,55 @@ static void x25519_selftest_task(void *arg)
  
  static bool console_command(char *line, bool whole)
  {
@@ -1261,6 +1275,21 @@ index e3d565f..2292551 100644
 +        char ref[MUSE_FISH_KEY_MAX + 1];
 +        printf("@voice.fish.ref %s\n", muse_settings_fish_ref(ref) ? "set" : "unset");
 +        memset(ref, 0, sizeof(ref));
++        fflush(stdout);
++        return true;
++    }
++    /* Cloned-voice loudness gain (dB): saved in NVS, wins over build default. */
++    if (!strncmp(line, "voice.fish.vol=", 15)) {
++        int db = 0;
++        bool ok = sscanf(line + 15, "%d", &db) == 1 &&
++                  db >= MUSE_FISH_VOL_MIN && db <= MUSE_FISH_VOL_MAX &&
++                  muse_settings_set_fish_volume_db(db);
++        printf("@voice.fish.vol %s\n", ok ? "saved" : "error");
++        fflush(stdout);
++        return true;
++    }
++    if (!strcmp(line, "voice.fish.vol")) {
++        printf("@voice.fish.vol %+d dB (effective)\n", muse_settings_fish_volume_db());
 +        fflush(stdout);
 +        return true;
 +    }
@@ -2002,10 +2031,10 @@ index 8ecda3f..f735f65 100644
          muse_pass_geom_grid(&s_g, lines, s_prompt_caps);
      }
 diff --git a/esp32/components/muse/muse_settings.c b/esp32/components/muse/muse_settings.c
-index 2f42786..fc2a0fe 100644
+index 2f42786..976ad9d 100644
 --- a/esp32/components/muse/muse_settings.c
 +++ b/esp32/components/muse/muse_settings.c
-@@ -447,6 +447,51 @@ size_t muse_settings_hatch_token_len(void)
+@@ -447,6 +447,78 @@ size_t muse_settings_hatch_token_len(void)
      return n;
  }
  
@@ -2052,16 +2081,43 @@ index 2f42786..fc2a0fe 100644
 +{
 +    return fish_set(FISH_REF_NVS, ref);
 +}
++
++/* Loudness gain is a preference, not a secret: stored as i8 and readable. */
++#define FISH_VOL_NVS "fish_vol"
++int muse_settings_fish_volume_db(void)
++{
++    if (s_nvs) {
++        uint8_t v;
++        esp_err_t err = nvs_get_u8(s_nvs, FISH_VOL_NVS, &v);
++        if (err == ESP_OK) {
++            int db = (int)(int8_t)v;
++            if (db >= MUSE_FISH_VOL_MIN && db <= MUSE_FISH_VOL_MAX) return db;
++        }
++    }
++    return CONFIG_MUSE_TTS_FISH_VOLUME_DB;
++}
++bool muse_settings_set_fish_volume_db(int db)
++{
++    if (!s_nvs || db < MUSE_FISH_VOL_MIN || db > MUSE_FISH_VOL_MAX) return false;
++    esp_err_t err;
++    if (db == CONFIG_MUSE_TTS_FISH_VOLUME_DB) {
++        err = nvs_erase_key(s_nvs, FISH_VOL_NVS);
++    } else {
++        err = nvs_set_u8(s_nvs, FISH_VOL_NVS, (uint8_t)(int8_t)db);
++    }
++    if (err == ESP_OK || err == ESP_ERR_NVS_NOT_FOUND) err = nvs_commit(s_nvs);
++    return err == ESP_OK;
++}
 +#endif
 +
  /* Valid before muse_settings_init() and in a boot that never runs it: the store is read through a read-only
   * handle of its own. Only the store saying there's nothing (no namespace yet, or no token) is "no token"; any
   * other error counts as one. */
 diff --git a/esp32/components/muse/muse_settings.h b/esp32/components/muse/muse_settings.h
-index 52a3e45..f976fae 100644
+index 52a3e45..f9cf830 100644
 --- a/esp32/components/muse/muse_settings.h
 +++ b/esp32/components/muse/muse_settings.h
-@@ -221,3 +221,15 @@ bool muse_settings_set_hatch_host(const char *host);
+@@ -221,3 +221,22 @@ bool muse_settings_set_hatch_host(const char *host);
  void muse_settings_set_hatch_vm(const char *vm);
  /* append=true adds to the stored token (for chunked BLE writes). */
  esp_err_t muse_settings_set_hatch_token(const char *token, bool append);
@@ -2076,6 +2132,13 @@ index 52a3e45..f976fae 100644
 +bool muse_settings_set_fish_key(const char *key);
 +bool muse_settings_fish_ref(char out[MUSE_FISH_KEY_MAX + 1]);
 +bool muse_settings_set_fish_ref(const char *ref);
++/* Cloned-voice loudness gain in dB (-12..12). Returns the device-stored value
++ * if one exists, else CONFIG_MUSE_TTS_FISH_VOLUME_DB. Not a secret. Passing
++ * the same value as the build default clears the stored override. */
++#define MUSE_FISH_VOL_MIN (-12)
++#define MUSE_FISH_VOL_MAX 12
++int  muse_settings_fish_volume_db(void);
++bool muse_settings_set_fish_volume_db(int db);
 +#endif
 diff --git a/esp32/components/muse/muse_settings_ui.c b/esp32/components/muse/muse_settings_ui.c
 index b5a9d44..b42fe0f 100644
@@ -2384,10 +2447,10 @@ index 8edc5aa..903f0da 100644
 +CONFIG_MUSE_UI_LANG_ZH=y
 diff --git a/esp32/devices/sdkconfig.muse-waveshare-s3-175c-zh-misans b/esp32/devices/sdkconfig.muse-waveshare-s3-175c-zh-misans
 new file mode 100644
-index 0000000..6a12ff3
+index 0000000..2b05424
 --- /dev/null
 +++ b/esp32/devices/sdkconfig.muse-waveshare-s3-175c-zh-misans
-@@ -0,0 +1,11 @@
+@@ -0,0 +1,12 @@
 +CONFIG_MUSE_CJK_FONT_MISANS=y
 +CONFIG_MUSE_UI_LANG_ZH=y
 +CONFIG_MUSE_AVATAR_SYNC=y
@@ -2396,6 +2459,7 @@ index 0000000..6a12ff3
 +CONFIG_MUSE_AVATAR_CAROUSEL_S=20
 +CONFIG_MUSE_TTS_FROM_CLOUD=y
 +CONFIG_MUSE_TTS_FISH=y
++CONFIG_MUSE_TTS_FISH_VOLUME_DB=6
 +CONFIG_MUSE_REALTIME_VOICE=y
 +CONFIG_MUSE_REALTIME_VOICE_GREETING=y
 +CONFIG_MUSE_VOICE_SOFTWARE_AEC=y
