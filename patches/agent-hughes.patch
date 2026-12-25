@@ -2353,17 +2353,18 @@ index 0000000..a2cd979
 +    muse_tts_set_provider(&s_fish_provider);
 +}
 diff --git a/esp32/components/muse/muse_ui.c b/esp32/components/muse/muse_ui.c
-index 5f5b15d..c932ec3 100644
+index 5f5b15d..0e6f568 100644
 --- a/esp32/components/muse/muse_ui.c
 +++ b/esp32/components/muse/muse_ui.c
-@@ -173,6 +173,16 @@ static const char *TAG = "muse_ui";
+@@ -173,6 +173,17 @@ static const char *TAG = "muse_ui";
  #define COLOR_LIT 0xf2efff
  #define COLOR_APPROVAL 0x3fe0d0     /* Muse waits for the owner's OK: unlike busy's amber working accent */
  #define COLOR_NO_CREDITS 0xff6e6e
 +
-+/* Agent Hughes: the 175C home is a pure avatar face. No bezel ring, no Wi-Fi
-+ * / BLE / wake icons, no level meter, no page dots: only essential alerts,
-+ * battery and speaker. Right-edge vertical swipe = volume, left = brightness. */
++/* Agent Hughes: the 175C face is a pure avatar face. No bezel ring, no Wi-Fi
++ * / BLE / wake icons, no level meter, no page dots, no battery, no speaker:
++ * only the avatar and essential alerts. Right-edge vertical swipe = volume,
++ * left = brightness. */
 +#if CONFIG_MUSE_BOARD_WAVESHARE_S3_175C
 +#define MUSE_UI_PURE_FACE 1
 +#else
@@ -2373,7 +2374,7 @@ index 5f5b15d..c932ec3 100644
  #define SETTINGS_TICK_S 0.25f
  #define MENU_IDLE_CLOSE_MS 30000   /* an idle menu closes after 30 s */
  #define STUCK_PRESS_MS 60000       /* a touch held this long stops counting as activity */
-@@ -203,6 +213,11 @@ static volatile bool s_volume_swiping;   /* input task: suppress screen-hold PTT
+@@ -203,6 +214,11 @@ static volatile bool s_volume_swiping;   /* input task: suppress screen-hold PTT
  static muse_volume_swipe_t s_volume_swipe;
  static lv_obj_t *s_volume_hint;
  static lv_obj_t *s_volume_percent, *s_volume_bar;
@@ -2385,7 +2386,7 @@ index 5f5b15d..c932ec3 100644
  #if CONFIG_MUSE_VOICE_NOTE_TOGGLE
  static bool s_note_listening;   /* a toggled note is recording: keep its face up */
  #endif
-@@ -214,7 +229,7 @@ static lv_obj_t *s_face;
+@@ -214,7 +230,7 @@ static lv_obj_t *s_face;
  static void update_tileview_swipe(void)
  {
      if (!s_tv) return;
@@ -2394,7 +2395,7 @@ index 5f5b15d..c932ec3 100644
  #if CONFIG_MUSE_VOICE_NOTE_TOGGLE
      enabled = enabled && !s_note_listening;
  #endif
-@@ -847,6 +862,7 @@ static int s_read_art;          /* the bottom of Muse's small picture over a rea
+@@ -847,6 +863,7 @@ static int s_read_art;          /* the bottom of Muse's small picture over a rea
  static int s_spk_x, s_spk_y;    /* the speaker's own place, from the screen's centre (build_answer) */
  static int s_big_y;             /* Muse's centre at full size */
  static int s_muse_y;            /* and now */
@@ -2402,7 +2403,7 @@ index 5f5b15d..c932ec3 100644
  static bool s_muse_up;          /* long layout: up out of the reply's way */
  static int s_from_px, s_from_y, s_to_px, s_to_y;
  
-@@ -1417,31 +1433,15 @@ static void on_touch_mic(lv_event_t *e)
+@@ -1417,31 +1434,15 @@ static void on_touch_mic(lv_event_t *e)
      }
  }
  
@@ -2441,7 +2442,7 @@ index 5f5b15d..c932ec3 100644
  }
  
  #if CONFIG_MUSE_TAP_TO_INTERRUPT
-@@ -1507,7 +1507,10 @@ static const lv_font_t *font_pick(const lv_font_t *full, const lv_font_t *compac
+@@ -1507,7 +1508,10 @@ static const lv_font_t *font_pick(const lv_font_t *full, const lv_font_t *compac
      return s_small ? compact : full;
  }
  
@@ -2453,7 +2454,7 @@ index 5f5b15d..c932ec3 100644
  LV_FONT_DECLARE(muse_font_cjk_noto_16)
  #define CJK_FONT muse_font_cjk_noto_16
  #elif CONFIG_MUSE_CJK_FONT_24
-@@ -1786,7 +1789,7 @@ static void move_muse_t(void *obj, int32_t t)
+@@ -1786,7 +1790,7 @@ static void move_muse_t(void *obj, int32_t t)
      (void)obj;
      set_canvas_px(s_from_px + (s_to_px - s_from_px) * t / 256);
      s_muse_y = s_from_y + (s_to_y - s_from_y) * t / 256;
@@ -2462,7 +2463,7 @@ index 5f5b15d..c932ec3 100644
  }
  
  /* Eases Muse to `px` centred at `y`, from wherever it is now. */
-@@ -1806,10 +1809,59 @@ static void move_muse(int px, int y)
+@@ -1806,10 +1810,59 @@ static void move_muse(int px, int y)
      lv_anim_start(&a);
  }
  
@@ -2523,7 +2524,7 @@ index 5f5b15d..c932ec3 100644
  }
  
  /* Live captions are a rolling tail, not paged voice-note replies. Keep the
-@@ -2311,7 +2363,7 @@ static void layout_read(int size)
+@@ -2311,7 +2364,7 @@ static void layout_read(int size)
  #endif
      }
      int ring_in = s_ring_in, top = s_read_top;
@@ -2532,7 +2533,7 @@ index 5f5b15d..c932ec3 100644
      int pitch = (lv_font_get_line_height(l->font) + CAPTION_LINE_SPACE) * l->scale;
      set_reply_box(l, 4, 1, top, cw, pitch);
      /* The widest page isn't the biggest: a round screen narrows towards the bottom. */
-@@ -2421,6 +2473,7 @@ static void build_answer(lv_obj_t *face, int ring_in)
+@@ -2421,6 +2474,7 @@ static void build_answer(lv_obj_t *face, int ring_in)
  
      s_reply_lbl = make_label(face, font, COLOR_CAPTION);
      lv_obj_set_style_text_line_space(s_reply_lbl, CAPTION_LINE_SPACE, 0);
@@ -2540,7 +2541,16 @@ index 5f5b15d..c932ec3 100644
      /* Pages come wrapped to fit; the transcript while thinking doesn't. */
      lv_label_set_long_mode(s_reply_lbl, LV_LABEL_LONG_MODE_WRAP);
      lv_obj_remove_flag(s_reply_lbl, LV_OBJ_FLAG_SCROLLABLE);
-@@ -2708,49 +2761,125 @@ static void volume_hint_sync(void)
+@@ -2431,7 +2485,7 @@ static void build_answer(lv_obj_t *face, int ring_in)
+     lv_obj_add_flag(s_review_position, LV_OBJ_FLAG_HIDDEN);
+ #endif
+ 
+-    if (muse_board->touch && !muse_board->rim_controls && !s_home) {
++    if (muse_board->touch && !muse_board->rim_controls && !s_home && !MUSE_UI_PURE_FACE) {
+         build_speaker(face, spk_x, spk_y);
+     }
+ 
+@@ -2708,49 +2762,125 @@ static void volume_hint_sync(void)
      lv_anim_start(&fade);
  }
  
@@ -2682,7 +2692,7 @@ index 5f5b15d..c932ec3 100644
          break;
      default:
          break;
-@@ -2833,10 +2962,12 @@ static void build_screen(void)
+@@ -2833,10 +2963,12 @@ static void build_screen(void)
          }
      }
  
@@ -2697,7 +2707,7 @@ index 5f5b15d..c932ec3 100644
          /* A square panel: progress along the bottom edge, as the compact
           * layout has it, rather than a circle around Muse. */
          s_bar = lv_obj_create(face);
-@@ -2862,6 +2993,7 @@ static void build_screen(void)
+@@ -2862,6 +2994,7 @@ static void build_screen(void)
          lv_obj_set_style_arc_rounded(s_ring, false, LV_PART_INDICATOR);
          lv_obj_add_event_cb(s_ring, on_ring_draw, LV_EVENT_DRAW_MAIN | LV_EVENT_PREPROCESS, NULL);
      }
@@ -2705,7 +2715,7 @@ index 5f5b15d..c932ec3 100644
  
      /*
       * Full layout, from the bottom up (offsets from the centre): two caption
-@@ -2878,6 +3010,13 @@ static void build_screen(void)
+@@ -2878,6 +3011,13 @@ static void build_screen(void)
      int meter_y = cap_top - 6 - METER_SEG_PX / 2;
      int art_bottom = meter_y - METER_SEG_PX / 2 - 4;
      s_big_y = s_small ? 0 : art_bottom - (s_canvas_px / 2 - ART_BLANK_ROWS * (s_canvas_px / MUSE_PX_W));
@@ -2719,7 +2729,7 @@ index 5f5b15d..c932ec3 100644
      if (s_home) {
          s_big_y = s_hg.muse_y;
      }
-@@ -2898,7 +3037,7 @@ static void build_screen(void)
+@@ -2898,7 +3038,7 @@ static void build_screen(void)
      muse_image_init();
      s_canvas = lv_image_create(face);
      lv_image_set_src(s_canvas, &s_muse_src);
@@ -2728,23 +2738,40 @@ index 5f5b15d..c932ec3 100644
      s_muse_y = s_big_y;
      lv_obj_add_flag(s_canvas, LV_OBJ_FLAG_CLICKABLE);
      lv_obj_add_event_cb(s_canvas, on_canvas_clicked, LV_EVENT_CLICKED, NULL);
-@@ -2935,6 +3074,15 @@ static void build_screen(void)
+@@ -2925,7 +3065,8 @@ static void build_screen(void)
+     lv_obj_set_flex_align(status, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+     lv_obj_set_style_pad_column(status, s_small ? 4 : 8, 0);
+     lv_obj_align(status, LV_ALIGN_TOP_MID, 0, muse_board->rim_controls ? 40 : s_small ? 1 : 20 + s_dy);
+-    s_mute_icon = muse_board->audio_init && !s_home ? make_label(status, &lv_font_montserrat_14, COLOR_DIM) : NULL;
++    s_mute_icon = muse_board->audio_init && !s_home && !MUSE_UI_PURE_FACE
++                       ? make_label(status, &lv_font_montserrat_14, COLOR_DIM) : NULL;
+     s_wifi_icon = make_label(status, &lv_font_montserrat_14, COLOR_DIM);
+     s_ble_icon = make_label(status, &lv_font_montserrat_14, COLOR_DIM);
+ #if CONFIG_MUSE_WAKEWORD_ENABLE
+@@ -2933,8 +3074,20 @@ static void build_screen(void)
+     s_listen_icon = make_mic(status, s_small ? 10 : 14);
+     lv_obj_add_flag(s_listen_icon, LV_OBJ_FLAG_HIDDEN);
  #endif
-     s_power_lbl = make_label(status, &lv_font_unscii_8, COLOR_DIM);
-     lv_obj_set_flag(status, LV_OBJ_FLAG_HIDDEN, s_home);   /* the home's battery stands in */
+-    s_power_lbl = make_label(status, &lv_font_unscii_8, COLOR_DIM);
+-    lv_obj_set_flag(status, LV_OBJ_FLAG_HIDDEN, s_home);   /* the home's battery stands in */
++    s_power_lbl = MUSE_UI_PURE_FACE ? NULL : make_label(status, &lv_font_unscii_8, COLOR_DIM);
++    lv_obj_set_flag(status, LV_OBJ_FLAG_HIDDEN, s_home || MUSE_UI_PURE_FACE);   /* the home's battery stands in */
 +#if MUSE_UI_PURE_FACE
 +    /* Keep the objects alive (update_chrome reads them), but the face shows
-+     * only battery, speaker and essential alerts. */
++     * only the avatar and essential alerts: no battery, no mute speaker,
++     * no Wi-Fi / BLE / wake icons, no level meter, no page dots. */
 +    lv_obj_add_flag(s_wifi_icon, LV_OBJ_FLAG_HIDDEN);
 +    lv_obj_add_flag(s_ble_icon, LV_OBJ_FLAG_HIDDEN);
 +#if CONFIG_MUSE_WAKEWORD_ENABLE
 +    lv_obj_add_flag(s_listen_icon, LV_OBJ_FLAG_HIDDEN);
 +#endif
++    if (s_mute_icon) lv_obj_add_flag(s_mute_icon, LV_OBJ_FLAG_HIDDEN);
++    if (s_power_lbl) lv_obj_add_flag(s_power_lbl, LV_OBJ_FLAG_HIDDEN);
 +#endif
  
      /* The compact layout leaves the state to the avatar and the caption,
       * unless the screen is tall enough to fit it in small type above Muse. */
-@@ -2972,12 +3120,18 @@ static void build_screen(void)
+@@ -2972,12 +3125,18 @@ static void build_screen(void)
      }
      /* Same rule as the state label: a square 128 px screen centres Muse over
       * these rows, so there's nowhere to put this without covering the face. */
@@ -2764,7 +2791,16 @@ index 5f5b15d..c932ec3 100644
      }
      /* Muse's status shows only in the state label (update_status): a face
       * without it doesn't wake for an approval. */
-@@ -3102,8 +3256,14 @@ static void build_screen(void)
+@@ -3067,7 +3226,7 @@ static void build_screen(void)
+ #if CONFIG_MUSE_LATIN_FONT
+             muse_state_set_latin_page(w / lv_font_get_glyph_width(&muse_font_latin_16, 'M', ' '), lines);
+ #endif
+-            if (muse_board->touch) {
++            if (muse_board->touch && !MUSE_UI_PURE_FACE) {
+                 build_speaker(face, s_w / 2 - 96, s_h / 2 - 75);   /* in the bottom strip, left of the key hints */
+             }
+         }
+@@ -3102,8 +3261,14 @@ static void build_screen(void)
          muse_theme_set_style_bg_color(seg, lv_color_hex(COLOR_METER_OFF), 0);
          int x = -span / 2 + i * (METER_SEG_PX + METER_GAP_PX) + METER_SEG_PX / 2;
          lv_obj_align(seg, LV_ALIGN_CENTER, x, meter_y);
@@ -2779,7 +2815,7 @@ index 5f5b15d..c932ec3 100644
  
      build_answer(face, ring_in);
  }
-@@ -3311,7 +3471,7 @@ static void notify_sync(void)
+@@ -3311,7 +3476,7 @@ static void notify_sync(void)
      if (s_notify_pending_show) {
          s_notify_pending_show = false;
          s_notify_active = true;
@@ -2788,7 +2824,7 @@ index 5f5b15d..c932ec3 100644
          if (s_notify_msg) lv_label_set_text(s_notify_msg, s_notify_msg_buf);
          /* Never raised: made before the pairing card, the cover and the
           * passcode screens on the top layer, it stays under them. */
-@@ -3677,6 +3837,33 @@ static void build_volume_hint(void)
+@@ -3677,6 +3842,33 @@ static void build_volume_hint(void)
      lv_obj_set_style_radius(s_volume_bar, LV_RADIUS_CIRCLE, LV_PART_INDICATOR);
      lv_obj_remove_flag(s_volume_bar, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
      lv_obj_add_flag(s_volume_hint, LV_OBJ_FLAG_HIDDEN);
@@ -2822,7 +2858,7 @@ index 5f5b15d..c932ec3 100644
  }
  
  #if CONFIG_MUSE_WIFI_PORTAL
-@@ -3710,6 +3897,9 @@ static void build_overlays(void)
+@@ -3710,6 +3902,9 @@ static void build_overlays(void)
          lv_obj_remove_flag(d, LV_OBJ_FLAG_CLICKABLE);
          int dx = (int)lroundf((i - (s_ndots - 1) / 2.0f) * dg.dot_pitch);
          lv_obj_set_pos(d, s_w / 2 + dx - dg.dot_d / 2, dg.dot_cy - dg.dot_d / 2);
@@ -2832,7 +2868,7 @@ index 5f5b15d..c932ec3 100644
          s_dots[i] = d;
      }
  
-@@ -3730,7 +3920,9 @@ static void build_overlays(void)
+@@ -3730,7 +3925,9 @@ static void build_overlays(void)
      lv_obj_set_style_radius(s_camera_hint, 18, 0);
      lv_obj_add_flag(s_camera_hint, LV_OBJ_FLAG_HIDDEN);
      lv_obj_t *hint_text = lv_label_create(s_camera_hint);
@@ -2843,7 +2879,7 @@ index 5f5b15d..c932ec3 100644
      lv_obj_center(hint_text);
      lv_obj_add_event_cb(s_camera_hint, on_camera_hint_clicked, LV_EVENT_CLICKED, NULL);
  #endif
-@@ -3749,7 +3941,11 @@ static void build_overlays(void)
+@@ -3749,7 +3946,11 @@ static void build_overlays(void)
          s_end_hint_lbl = make_label(scr, &lv_font_montserrat_14, 0x70baff);
          lv_obj_set_style_text_align(s_talk_hint_lbl, LV_TEXT_ALIGN_CENTER, 0);
          lv_obj_set_style_text_align(s_end_hint_lbl, LV_TEXT_ALIGN_CENTER, 0);
@@ -2856,7 +2892,7 @@ index 5f5b15d..c932ec3 100644
          lv_obj_add_flag(s_talk_hint_lbl, LV_OBJ_FLAG_HIDDEN);
          lv_obj_add_flag(s_end_hint_lbl, LV_OBJ_FLAG_HIDDEN);
  #endif
-@@ -3777,11 +3973,11 @@ static void build_overlays(void)
+@@ -3777,11 +3978,11 @@ static void build_overlays(void)
      lv_obj_add_flag(s_notify_card, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_HIDDEN);
      lv_obj_add_event_cb(s_notify_card, on_notify_clicked, LV_EVENT_CLICKED, NULL);
  
@@ -2870,7 +2906,7 @@ index 5f5b15d..c932ec3 100644
  
      s_notify_msg = make_label(s_notify_card, font_pick(&lv_font_montserrat_20, FONT_COMPACT), COLOR_LIT);
      lv_obj_set_width(s_notify_msg, lv_pct(100));
-@@ -3790,9 +3986,9 @@ static void build_overlays(void)
+@@ -3790,9 +3991,9 @@ static void build_overlays(void)
      lv_obj_remove_flag(s_notify_msg, LV_OBJ_FLAG_CLICKABLE);
      lv_label_set_text(s_notify_msg, "");
  
@@ -2882,7 +2918,7 @@ index 5f5b15d..c932ec3 100644
  #endif
  
  #if CONFIG_MUSE_VOICE_SESSION
-@@ -4055,7 +4251,8 @@ static void update_chrome(float now)
+@@ -4055,7 +4256,8 @@ static void update_chrome(float now)
                  /* None on the Settings list either (the cards
                   * run to the bottom), nor on the locked face (its lock glyph
                   * takes their place, muse_home.c), nor while "Bench" shows. */
@@ -2892,7 +2928,7 @@ index 5f5b15d..c932ec3 100644
              }
              s_shown_page = shown;
          }
-@@ -4151,7 +4348,7 @@ static void update_chrome(float now)
+@@ -4151,7 +4353,7 @@ static void update_chrome(float now)
       * (Muse talking, a button turn, the runner stopped). */
      int listen = !muse_wakeword_enabled() ? 0 : muse_wakeword_listening() ? 2 : 1;
      if (listen != s_shown_listen) {
@@ -2901,7 +2937,7 @@ index 5f5b15d..c932ec3 100644
          color_mic(s_listen_icon, listen == 2 ? COLOR_ACCENT : COLOR_DIM);
          s_shown_listen = listen;
      }
-@@ -4284,10 +4481,11 @@ static void update_chrome(float now)
+@@ -4284,10 +4486,11 @@ static void update_chrome(float now)
      } else if (let_go) {
          /* What happens if it isn't: the power chip's long press is ROM
           * download mode (the physical recovery tier, kept as it is). */
@@ -2917,7 +2953,7 @@ index 5f5b15d..c932ec3 100644
              lv_label_set_text(s_pair_hint, hint);
          }
      } else if (b.passkey || confirm) {
-@@ -4442,6 +4640,9 @@ static void invalidate_meter(void)
+@@ -4442,6 +4645,9 @@ static void invalidate_meter(void)
  
  static void set_meter_visible(bool visible)
  {
@@ -2927,7 +2963,19 @@ index 5f5b15d..c932ec3 100644
      if (s_small || s_home || visible == s_meter_visible) {
          return;
      }
-@@ -4605,6 +4806,16 @@ static void update_status(muse_mode_t mode, float now)
+@@ -4459,6 +4665,11 @@ static void set_meter_visible(bool visible)
+ 
+ static void update_power(float now)
+ {
++#if MUSE_UI_PURE_FACE
++    /* The pure avatar face shows no battery: no label, no top row. */
++    (void)now;
++    return;
++#endif
+     if (now < s_next_power_update) {
+         return;
+     }
+@@ -4605,6 +4816,16 @@ static void update_status(muse_mode_t mode, float now)
          s_shown_name = name;
          s_shown_presence_version = s_presence_version;
      }
@@ -2944,7 +2992,7 @@ index 5f5b15d..c932ec3 100644
      if ((int)mode != s_shown_state || accent != s_shown_status_accent) {
          muse_theme_set_style_text_color(s_state_lbl, lv_color_hex(accent), 0);
          if (s_ring) {
-@@ -5048,6 +5259,11 @@ static void volume_watch(void)
+@@ -5048,6 +5269,11 @@ static void volume_watch(void)
      if (!by) {
          return;
      }
@@ -2956,6 +3004,16 @@ index 5f5b15d..c932ec3 100644
  #if CONFIG_MUSE_GADGET_BLE_LIVE_CALL
      if (muse_call_volume_by(by)) {
          return;
+@@ -5633,6 +5859,9 @@ esp_err_t muse_ui_start(void)
+     muse_board->display_unlock();
+ 
+     ESP_LOGI(TAG, "UI up: %dx%d, %d px Muse, %d ms frames", s_w, s_h, s_canvas_px, muse_board->frame_ms);
++#if MUSE_UI_PURE_FACE
++    ESP_LOGI(TAG, "Agent Hughes PURE_FACE build: no battery, no speaker, no top row");
++#endif
+     return ESP_OK;
+ }
+ 
 diff --git a/esp32/components/muse/muse_ui.h b/esp32/components/muse/muse_ui.h
 index d119b80..265ca81 100644
 --- a/esp32/components/muse/muse_ui.h
