@@ -590,10 +590,10 @@ index d800e33..ddec006 100644
      /* Keep the command/event queues out of internal DRAM, which Wi-Fi, BLE and
       * mbedTLS can exhaust: when the allocation failed here chat_task never
 diff --git a/esp32/components/muse/muse_home.c b/esp32/components/muse/muse_home.c
-index e10f199..aef87d5 100644
+index e10f199..1495653 100644
 --- a/esp32/components/muse/muse_home.c
 +++ b/esp32/components/muse/muse_home.c
-@@ -421,13 +421,15 @@ static void top_tick(void)
+@@ -421,25 +421,18 @@ static void top_tick(void)
  static void build_top_row(lv_obj_t *p)
  {
      build_battery(p, 0, s_g.batt_top);
@@ -613,9 +613,22 @@ index e10f199..aef87d5 100644
 -    s_top_sound = muse_board->audio_init ? top_icon(p, MUSE_ICON_VOLUME_UP) : NULL;   /* Muse's sound playing */
 +    s_top_sound = NULL;
      s_sound = false;
-     /* The charging bolt: an 18 px box at 360 px (5 % of S), #C8C8C8. */
+-    /* The charging bolt: an 18 px box at 360 px (5 % of S), #C8C8C8. */
++    /* Agent Hughes: no charging bolt either — the top row is battery only. */
      s_bolt = NULL;
-@@ -648,6 +650,7 @@ void muse_home_touch_lost(void)
+-    const lv_image_dsc_t *bolt = muse_icon(MUSE_ICON_CHARGING, (int)lround(18.0 * s_g.short_side / 360.0));
+-    if (bolt) {
+-        s_bolt = lv_image_create(p);
+-        lv_image_set_src(s_bolt, bolt);
+-        lv_obj_remove_flag(s_bolt, LV_OBJ_FLAG_CLICKABLE);
+-        lv_obj_set_style_image_recolor(s_bolt, lv_color_hex(COLOR_BATTERY), 0);
+-        lv_obj_set_style_image_recolor_opa(s_bolt, LV_OPA_COVER, 0);
+-        lv_obj_add_flag(s_bolt, LV_OBJ_FLAG_HIDDEN);
+-    }
+     top_layout();
+ }
+ 
+@@ -648,6 +641,7 @@ void muse_home_touch_lost(void)
  
  static void show_speaker(void)
  {
@@ -623,7 +636,7 @@ index e10f199..aef87d5 100644
      bool on = muse_settings_speaker_on();
      lv_obj_set_style_bg_color(s_spk, lv_color_hex(on ? COLOR_SPEAKER : COLOR_MUTED), 0);
      muse_icon_set(s_spk_icon, on ? MUSE_ICON_VOLUME_UP : MUSE_ICON_VOLUME_OFF,
-@@ -706,7 +709,7 @@ static void build_slider(void)
+@@ -706,7 +700,7 @@ static void build_slider(void)
      /* Who changed it, when that wasn't the gadget ("Set by phone"),
       * under the level; the card grows by its line while it shows. */
      s_slider_by = lv_label_create(card);
@@ -632,7 +645,7 @@ index e10f199..aef87d5 100644
      lv_obj_set_style_text_color(s_slider_by, lv_color_hex(COLOR_DIM), 0);
      lv_label_set_text(s_slider_by, "");
      lv_obj_align(s_slider_by, LV_ALIGN_TOP_MID, 0,
-@@ -916,6 +919,11 @@ static int rim_clear_w(int w, int y1, int y2)
+@@ -916,6 +910,11 @@ static int rim_clear_w(int w, int y1, int y2)
      return w > 0 ? w : 0;
  }
  
@@ -644,7 +657,7 @@ index e10f199..aef87d5 100644
  void muse_home_build(lv_obj_t *face, const muse_home_geom_t *g)
  {
      s_g = *g;
-@@ -1017,13 +1025,10 @@ void muse_home_build(lv_obj_t *face, const muse_home_geom_t *g)
+@@ -1017,13 +1016,10 @@ void muse_home_build(lv_obj_t *face, const muse_home_geom_t *g)
          lv_obj_add_event_cb(s_hold, on_hold, HOLD_EVENTS[i], NULL);
      }
  
