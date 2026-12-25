@@ -590,10 +590,40 @@ index d800e33..ddec006 100644
      /* Keep the command/event queues out of internal DRAM, which Wi-Fi, BLE and
       * mbedTLS can exhaust: when the allocation failed here chat_task never
 diff --git a/esp32/components/muse/muse_home.c b/esp32/components/muse/muse_home.c
-index e10f199..b265a9c 100644
+index e10f199..aef87d5 100644
 --- a/esp32/components/muse/muse_home.c
 +++ b/esp32/components/muse/muse_home.c
-@@ -706,7 +706,7 @@ static void build_slider(void)
+@@ -421,13 +421,15 @@ static void top_tick(void)
+ static void build_top_row(lv_obj_t *p)
+ {
+     build_battery(p, 0, s_g.batt_top);
+-    if (muse_home_wifi_build()) {
+-        s_top_wifi = top_icon(p, MUSE_ICON_WIFI);
+-    }
+-    s_top_bt = top_icon(p, MUSE_ICON_BLUETOOTH);
+-    s_top_mute = muse_board->audio_init ? top_icon(p, MUSE_ICON_VOLUME_OFF) : NULL;   /* a muted speaker */
++    /* Agent Hughes: the top row carries only the battery; Wi-Fi, Bluetooth
++     * and speaker icons are cleared from the pure avatar home. */
++    s_top_wifi = NULL;
++    s_top_bt = NULL;
++    /* Agent Hughes: the home shows only the avatar, battery and essential
++     * alerts; the speaker icon and disc are gone (edge swipes set volume). */
++    s_top_mute = NULL;
+     s_muted = false;
+-    s_top_sound = muse_board->audio_init ? top_icon(p, MUSE_ICON_VOLUME_UP) : NULL;   /* Muse's sound playing */
++    s_top_sound = NULL;
+     s_sound = false;
+     /* The charging bolt: an 18 px box at 360 px (5 % of S), #C8C8C8. */
+     s_bolt = NULL;
+@@ -648,6 +650,7 @@ void muse_home_touch_lost(void)
+ 
+ static void show_speaker(void)
+ {
++    if (!s_spk) return;   /* Agent Hughes: no speaker disc on the home */
+     bool on = muse_settings_speaker_on();
+     lv_obj_set_style_bg_color(s_spk, lv_color_hex(on ? COLOR_SPEAKER : COLOR_MUTED), 0);
+     muse_icon_set(s_spk_icon, on ? MUSE_ICON_VOLUME_UP : MUSE_ICON_VOLUME_OFF,
+@@ -706,7 +709,7 @@ static void build_slider(void)
      /* Who changed it, when that wasn't the gadget ("Set by phone"),
       * under the level; the card grows by its line while it shows. */
      s_slider_by = lv_label_create(card);
@@ -602,6 +632,51 @@ index e10f199..b265a9c 100644
      lv_obj_set_style_text_color(s_slider_by, lv_color_hex(COLOR_DIM), 0);
      lv_label_set_text(s_slider_by, "");
      lv_obj_align(s_slider_by, LV_ALIGN_TOP_MID, 0,
+@@ -916,6 +919,11 @@ static int rim_clear_w(int w, int y1, int y2)
+     return w > 0 ? w : 0;
+ }
+ 
++lv_obj_t *muse_home_root(void)
++{
++    return s_root;
++}
++
+ void muse_home_build(lv_obj_t *face, const muse_home_geom_t *g)
+ {
+     s_g = *g;
+@@ -1017,13 +1025,10 @@ void muse_home_build(lv_obj_t *face, const muse_home_geom_t *g)
+         lv_obj_add_event_cb(s_hold, on_hold, HOLD_EVENTS[i], NULL);
+     }
+ 
+-    if (muse_board->audio_init) {
+-        s_spk = button_disc(s_root, -g->button_x, g->button_y, g->button_d, COLOR_SPEAKER);
+-        s_spk_icon = muse_icon_create(s_spk, MUSE_ICON_VOLUME_UP, muse_icon_button_glyph(g->button_d), 0xffffff);
+-        lv_obj_add_event_cb(s_spk, on_speaker, LV_EVENT_SHORT_CLICKED, NULL);
+-        lv_obj_add_event_cb(s_spk, on_speaker, LV_EVENT_LONG_PRESSED, NULL);
+-        show_speaker();
+-    }
++    /* Agent Hughes: the speaker disc is removed from the home; volume is
++     * controlled by swiping the right half of the screen. */
++    s_spk = NULL;
++    s_spk_icon = NULL;
+ #if CONFIG_MUSE_GADGET_BLE_LIVE_CALL
+     if (muse_call_supported()) {
+         s_call = button_disc(s_root, g->button_x, g->button_y, g->button_d, COLOR_CALL);
+diff --git a/esp32/components/muse/muse_home.h b/esp32/components/muse/muse_home.h
+index 4c3a120..33224f4 100644
+--- a/esp32/components/muse/muse_home.h
++++ b/esp32/components/muse/muse_home.h
+@@ -145,6 +145,10 @@ int muse_home_top_h(void);
+ bool muse_home_wifi_build(void);
+ void muse_home_set_wifi_build(bool wifi);
+ 
++/* The home's root object (LVGL task), for edge-swipe gestures registered
++ * from muse_ui.c. */
++lv_obj_t *muse_home_root(void);
++
+ /* The Status page on its tile. */
+ void muse_status_build(lv_obj_t *tile);
+ void muse_status_tick(void);
 diff --git a/esp32/components/muse/muse_input.c b/esp32/components/muse/muse_input.c
 index 22e5ef9..61dce7e 100644
 --- a/esp32/components/muse/muse_input.c
@@ -693,7 +768,7 @@ index 22e5ef9..61dce7e 100644
      if (whole && muse_options_console(line)) {
          muse_state_poke();
 diff --git a/esp32/components/muse/muse_lang.c b/esp32/components/muse/muse_lang.c
-index 9eb6745..e60f513 100644
+index 9eb6745..1cd1f37 100644
 --- a/esp32/components/muse/muse_lang.c
 +++ b/esp32/components/muse/muse_lang.c
 @@ -40,7 +40,7 @@ typedef struct {
@@ -705,7 +780,7 @@ index 9eb6745..e60f513 100644
  #if CONFIG_MUSE_UI_LANG_VI
  /* Short names, in sentence case like the English: they head the
   * screen. A turn's listening, thinking and speaking show no name.
-@@ -526,6 +526,411 @@ static const muse_lang_entry_t MENU[] = {
+@@ -526,6 +526,588 @@ static const muse_lang_entry_t MENU[] = {
      { LV_SYMBOL_POWER "  Power off", LV_SYMBOL_POWER "  Desligar" },
      { "Restart", "Reiniciar" },
  };
@@ -1071,14 +1146,11 @@ index 9eb6745..e60f513 100644
 +    /* Display / Sleep settings page captions (routed through muse_lang_menu). */
 +    { "Display", "显示" },
 +    { "Screen timeout", "屏幕超时" },
-+    { "Sleep now", "立即休眠" },
 +    { "Sleep when charged", "充电时休眠" },
 +    { "Lift to wake", "抬腕唤醒" },
 +    { "Face-down quiet", "屏幕朝下静音" },
 +    { "Never keeps a lit screen on from when the charger reports full until USB is unplugged.",
 +      "充电器显示充满后,直到拔掉 USB 前,屏幕会一直点亮。" },
-+    { "Never keeps a lit screen on while USB is in and the battery is at 90% or more.",
-+      "插入 USB 且电量达到 90% 以上时,屏幕会一直点亮。" },
 +    { "On USB the screen times out as on battery. Tap the screen, press a button or plug in USB to wake.",
 +      "USB 供电时屏幕超时与电池供电相同。轻触屏幕、按键或插入 USB 即可唤醒。" },
 +    { "Lift to wake: lift and tilt the screen toward you. ",
@@ -1111,13 +1183,193 @@ index 9eb6745..e60f513 100644
 +    { "Refresh now", "立即刷新" },
 +    { "Listening", "聆听中" },
 +    { "Presets", "预设" },
-+    { "Battery", "电量" },
 +    { "battery", "电量" },
++    { "Not connected", "未连接" },
++    { "Upright", "正立" },
++    { "90\xc2\xb0 clockwise", "顺时针 90 度" },
++    { "Upside down", "倒置" },
++    { "90\xc2\xb0 counterclockwise", "逆时针 90 度" },
++    { "Crash", "崩溃" },
++    { "Watchdog", "看门狗" },
++    { "Wake from sleep", "从休眠唤醒" },
++    { "Low voltage", "电压过低" },
++    { "Other", "其他" },
++    { "10 s", "10 秒" },
++    { "Starting phone setup...", "正在启动手机设置..." },
++    { "Looking for nearby networks...", "正在搜索附近网络..." },
++    { "Checking the connection...", "正在检查连接..." },
++    { "Connected and saved.\nYour phone can leave setup.", "已连接并保存。\n手机可离开设置。" },
++    { "Could not connect. Check the network name and password, then try again.", "无法连接。请检查网络名称和密码后重试。" },
++    { "Setup timed out. Go back and start again for a new code.", "设置超时。请返回并重新开始获取新码。" },
++    { "Setup cancelled.", "设置已取消。" },
++    { "Turn on Wi-Fi and finish any calls or scans before trying again.", "请先开启 Wi-Fi,并结束通话或扫描后重试。" },
++    { "Could not save the network.", "无法保存网络。" },
++    { "Could not start setup. Go back and try again.", "无法启动设置。请返回重试。" },
++    { "Join this Wi-Fi network?", "加入此 Wi-Fi 网络?" },
++    { "Password supplied", "已填密码" },
++    { "No password", "无密码" },
++    { "Join network", "加入网络" },
++    { "Back to cancel", "返回取消" },
++    { "Confirm within", "请在倒计时内确认" },
++    { "Join with your phone", "用手机加入" },
++    { "Turn on Wi-Fi first.", "请先开启 Wi-Fi。" },
++    { "Manual: HTTP CONNECT", "手动: HTTP CONNECT" },
++    { "Manual: SOCKS5", "手动: SOCKS5" },
++    { "Wi-Fi", "Wi-Fi" },
++    { "Set up with phone", "用手机设置" },
++    { "Pauses Muse for up to 3 minutes.", "最多暂停 Muse 3 分钟。" },
++    { "  Scan for networks", "  扫描网络" },
++    { "Pair with the Muse app to use your account; a device token here overrides it, and a long one is easier to send over Bluetooth. The VM ID picks one of your VMs. The SDK token is from gadgets.muse.ai; one set here replaces the firmware's. It shows as its length and the start of its SHA-256, never any of it. Reset pairing is on the Bluetooth page.", "与 Muse app 配对后使用账号;此处填设备 token 可覆盖配对,长 token 更便于蓝牙传输。VM ID 用于选择你的 VM。SDK token 来自 gadgets.muse.ai;此处设置会替换固件内置的那个。界面只显示长度和 SHA-256 开头,不会显示明文。重置配对在蓝牙页面。" },
++    { "Set, %u chars\n%s", "已设置, %u 字符\n%s" },
++    { "Set, %u chars", "已设置, %u 字符" },
++    { "When on, Muse is visible to phones nearby. Set up Wi-Fi and your Muse account in the Muse app, or open tools/muse/ble_setup.html in Chrome, connect, and enter the code Muse shows to pair. Once set up, it takes Wi-Fi and account changes for 10 min after you turn it on.", "开启后附近手机可发现 Muse。在 Muse app 中设置 Wi-Fi 和账号,或用 Chrome 打开 tools/muse/ble_setup.html 连接并输入配对码。设置完成后,开机 10 分钟内可接受 Wi-Fi 与账号变更。" },
++    { "%d dB", "%d dB" },
++    { "Buzzer", "蜂鸣器" },
++    { "Test buzzer", "测试蜂鸣器" },
++    { "WG1200 uses a piezo/magnetic buzzer (B1 on PCA9535 IO1_5) for UI alerts and has no hardware microphone.", "WG1200 用压电/磁蜂鸣器 (PCA9535 IO1_5 的 B1) 提示音,无硬件麦克风。" },
++    { "Wake word", "唤醒词" },
++    { "Listens for \"Hey Muse\" so you can start a voice note without holding the talk button.", "监听「Hey Muse」,不用按住通话键也能发语音。" },
++    { "Photo with voice notes", "语音附带拍照" },
++    { "Holding the talk button also takes a photo, which goes to Muse with your voice note.", "按住通话键同时拍照,随语音一起发给 Muse。" },
++    { "%d dBFS", "%d dBFS" },
++    { "Restarting...", "重启中..." },
++    { "held upright", "正立握持" },
++    { "turned 90\xc2\xb0 clockwise", "顺时针旋转 90 度" },
++    { "turned upside down", "倒置" },
++    { "turned 90\xc2\xb0 counterclockwise", "逆时针旋转 90 度" },
++    { "Set up the screen for the watch %s? Confirming restarts the watch.", "将屏幕设为手表 %s? 确认后重启。" },
++    { "  Restart to rotate", "  重启以旋转" },
++    { "Auto", "自动" },
++    { "Set upright", "设为正立" },
++    { "Use Auto and hold upright", "用自动并正立握持" },
++    { "Upright saved", "已保存正立" },
++    { "Orientation", "方向" },
++    { "In Auto, hold the screen upright for one second, then tap Set upright.", "自动模式下,正立握持一秒,然后点「设为正立」。" },
++    { "Screen timeout on battery", "电池供电屏幕超时" },
++    { "  Sleep now", "  立即休眠" },
++    { "On USB the screen stays on, charging or charged. Tap the screen, press a button or plug in USB to wake.", "USB 供电时屏幕常亮,充电或已充满。轻触屏幕、按键或插入 USB 唤醒。" },
++    { "Rotation", "旋转" },
++    { "Watch face", "表盘" },
++    { "Pixel Muse", "像素 Muse" },
++    { "Screen and button", "屏幕和按键" },
++    { "Screen only", "仅屏幕" },
++    { "Button only", "仅按键" },
++    { "New side chat starts another.", "新建分身对话会开启另一个。" },
++    { "New side chat %.*s starts with your next note.", "新分身对话 %.*s 从下一条语音开始。" },
++    { "Chat", "对话" },
++    { "Main chat", "主对话" },
++    { "Side chat", "分身对话" },
++    { "New side chat", "新建分身对话" },
++    { "Hold Muse on the screen, or the %s button, to talk.", "按住屏幕上的 Muse 或 %s 键说话。" },
++    { "Vibrate to talk", "说话时震动" },
++    { "A short buzz when Muse starts listening.", "Muse 开始聆听时短震一下。" },
++    { "Lock", "锁定" },
++    { "After 5 min", "5 分钟后" },
++    { "Turn passcode on", "开启密码" },
++    { "Muse Gadgets. Developer mode is on.", "Muse 设备。开发者模式已开。" },
++    { "Muse Gadgets. Tap FW five times for developer mode.", "Muse 设备。连点 FW 五次开启开发者模式。" },
++    { "Model", "型号" },
++    { "FW", "固件" },
++    { "ID", "ID" },
++    { "Last reset", "上次重启" },
++    { "  Start over", "  重新开始" },
++    { "Tap again to restart", "再点一次重启" },
++    { "Developer mode", "开发者模式" },
++    { "Free memory", "可用内存" },
++    { "Up", "上" },
++    { "Tests", "测试" },
++    { "2 tests", "2 项测试" },
++    { "Vibration", "震动" },
++    { "Muse image", "Muse 图像" },
++    { "Test tone", "测试音" },
++    { "Bench tools: the USB console (>status, >face=, >call, >vib=) and tools/muse/snap.py.", "工作台工具: USB 控制台 (>status, >face=, >call, >vib=) 和 tools/muse/snap.py。" },
++    { "%u KB", "%u KB" },
++    { "%d h %02d min", "%d 小时 %02d 分" },
++    { "Shortest pulse %u ms", "最短脉冲 %u 毫秒" },
++    { "Pulses", "脉冲" },
++    { "%u ms", "%u 毫秒" },
++    { "lengthened to %u ms", "延长至 %u 毫秒" },
++    { "up to %u s", "最长 %u 秒" },
++    { "Strength (this test's only; never saved)", "强度 (仅本次测试,不保存)" },
++    { "Stop", "停止" },
++    { "Any key stops it too. Tests skip the Vibration switch, never the safety limits.", "按任意键也可停止。测试跳过震动开关,但不会跳过安全限制。" },
++    { "tap to stop", "点按停止" },
++    { "Sensors initializing.", "传感器初始化中。" },
++    { "Weather: %s %s", "天气: %s %s" },
++    { "Retro 70s CRT TV", "复古 70 年代显像管" },
++    { "Japanese Ukiyo-e Woodblock", "日本浮世绘" },
++    { "Studio Ghibli Anime", "吉卜力动画" },
++    { "NASA Mission Control HUD", "NASA 任务控制台" },
++    { "16-bit Pixel Art RPG", "16 位像素游戏" },
++    { "Swiss Bauhaus Poster", "瑞士包豪斯海报" },
++    { "Watercolor Field Journal", "水彩田野手记" },
++    { "Cyberpunk Neon", "赛博霓虹" },
++    { "Vintage Nautical Chart", "复古航海图" },
++    { "Isometric 3D Diorama", "等距立体微缩" },
++    { "1920s Art Deco Poster", "20 年代装饰艺术海报" },
++    { "Synthwave Sunset", "合成波日落" },
++    { "Ask Muse (Swipe down on Muse face for Weather Card)", "询问 Muse (在 Muse 面下滑看天气卡)" },
++    { "Hyperlocal Brief", "本地微气候简报" },
++    { "Draw Weather Card", "绘制天气卡" },
++    { "Sky Camera Check", "天空相机检查" },
++    { "LAN Smart Home Check", "局域网智能家居检查" },
++    { "BMP390 Barometer + Outdoor SX1262 LoRa", "BMP390 气压计 + 室外 SX1262 LoRa" },
++    { "Gateway Temp", "网关温度" },
++    { "Barometric Pressure", "气压" },
++    { "LoRa Region", "LoRa 频段" },
++    { "SX1262 RX", "SX1262 接收" },
++    { "Outdoor Station", "室外站" },
++    { "Outdoor Temp/RH", "室外温湿度" },
++    { "Wind Speed", "风速" },
++    { "Wind Gust", "阵风" },
++    { "Rain Rate", "降雨速率" },
++    { "Daily Rain", "日降雨量" },
++    { "Solar / UV", "光照 / 紫外线" },
++    { "Last Packet", "最新数据包" },
++    { "Tap LoRa Region to cycle EU868 / US915 / AS923. Receives WS1001 and WS1300 stations.", "点「LoRa 频段」切换 EU868 / US915 / AS923。接收 WS1001 和 WS1300 站点。" },
++    { "Waiting for signal...", "等待信号..." },
++    { "  Boot %s", "  启动 %s" },
++    { "Reboot into %s (%s %s)?", "重启进入 %s (%s %s)?" },
++    { "  Confirm Reboot", "  确认重启" },
++    { "Rebooting...", "重启中..." },
++    { "WeatherXM", "WeatherXM" },
++    { "Tap any firmware slot below to boot from it.", "点下方任意固件分区从它启动。" },
++    { "Active (ota_1)", "当前 (ota_1)" },
++    { "Empty", "空" },
++    { "Can't ask: %s.", "无法询问: %s。" },
++    { "Could not save appearance", "无法保存外观" },
++    { "APPEARANCE", "外观" },
++    { "Automatic follows the content background when available.", "可用时自动跟随内容背景。" },
++    { "My Muse", "我的 Muse" },
++    { "Local Pixel Pack", "本地像素包" },
++    { "Could not save avatar source", "无法保存形象来源" },
++    { "No matching pixel pack", "无匹配像素包" },
++    { "AVATAR", "形象" },
++    { "Ask Muse for an image", "向 Muse 要图片" },
++    { "Test pulses and presets through the haptics engine, with its safety limits.", "在安全限制内测试震动引擎的脉冲与预设。" },
++    { "No tests on this board.", "此板无测试。" },
++    { "Developer mode on", "开发者模式已开" },
++    { "%d more tap%s for developer mode", "再点 %d 次%s开启开发者模式" },
++    { "Live call row", "实时通话行" },
++    { "touch: the Live call row", "触摸: 实时通话行" },
++    { "Live call", "实时通话" },
++    { "Buzzer on", "蜂鸣器已开" },
++    { "Side", "分身" },
++    { "Main", "主" },
++    { "Both", "全部" },
++    { "Button", "按键" },
++    { "Init", "初始化" },
++    { "Dual-Boot", "双启动" },
++    { "End %d:%02d", "结束 %d:%02d" },
++    { "End", "结束" },
++    { "Start", "开始" },
++    { "Working", "处理中" },
++    { "Never keeps a lit screen on while USB is in and the battery is at 90 percent or more.", "插入 USB 且电量达到 90% 以上时,屏幕会一直点亮。" },
 +};
  #endif /* language tables */
  
  static const char *lookup(const muse_lang_entry_t *t, size_t n, const char *en)
-@@ -556,9 +961,20 @@ const char *muse_lang_menu(const char *en)
+@@ -556,9 +1138,20 @@ const char *muse_lang_menu(const char *en)
  /* LVGL's Montserrat has ASCII and its symbols; fonts/muse_font_vi_<px>.c has
   * Montserrat's Vietnamese letters at the same size and baseline, and
   * fonts/muse_font_pt_<px>.c its Portuguese ones (with 16 px for the touch
@@ -1139,7 +1391,7 @@ index 9eb6745..e60f513 100644
  #else
  #define LANG_FONT(px) muse_font_pt_##px
  #define LANG_FONT_16 1
-@@ -629,7 +1045,10 @@ const lv_font_t *muse_lang_montserrat(const lv_font_t *font)
+@@ -629,7 +1222,10 @@ const lv_font_t *muse_lang_montserrat(const lv_font_t *font)
  LV_FONT_DECLARE(muse_font_latin_16)
  #endif
  
@@ -1151,7 +1403,7 @@ index 9eb6745..e60f513 100644
  LV_FONT_DECLARE(muse_font_cjk_noto_16)
  #define LABEL_CJK_FONT muse_font_cjk_noto_16
  #elif CONFIG_MUSE_CJK_FONT_24
-@@ -640,6 +1059,19 @@ LV_FONT_DECLARE(muse_font_cjk_16)
+@@ -640,6 +1236,19 @@ LV_FONT_DECLARE(muse_font_cjk_16)
  #define LABEL_CJK_FONT muse_font_cjk_16
  #endif
  
@@ -1171,7 +1423,7 @@ index 9eb6745..e60f513 100644
  const lv_font_t *muse_lang_label_font(const char *text, const lv_font_t *plain)
  {
  #if CONFIG_MUSE_CJK_FONT
-@@ -689,7 +1121,11 @@ static bool pt_letter(uint32_t c)
+@@ -689,7 +1298,11 @@ static bool pt_letter(uint32_t c)
  
  bool muse_lang_showable(const char *text)
  {
@@ -1218,55 +1470,110 @@ index f26ecf9..29326d1 100644
  
  #ifdef __cplusplus
 diff --git a/esp32/components/muse/muse_latest_reply.c b/esp32/components/muse/muse_latest_reply.c
-index 71e8b48..6d550b1 100644
+index 71e8b48..5308d59 100644
 --- a/esp32/components/muse/muse_latest_reply.c
 +++ b/esp32/components/muse/muse_latest_reply.c
-@@ -65,6 +65,20 @@ static void prepare_display(char *text, bool shortened)
+@@ -65,6 +65,48 @@ static void prepare_display(char *text, bool shortened)
      memcpy(text + end, "...", 4);
  }
  
++/* caption_font() is unscii-16 with the 24 px bold CJK font as a FALLBACK.
++ * LVGL computes each line's box and baseline from the label's primary font,
++ * so 24 px Hanzi drawn below a 16 px baseline overflow their line box and
++ * get their lower strokes clipped ("压着脚"). Make the CJK font primary so
++ * the 30 px line box matches the glyphs it draws. */
++#if CONFIG_MUSE_CJK_FONT_MISANS
++LV_FONT_DECLARE(muse_font_misans_16)
++static const lv_font_t *reply_display_font(void)
++{
++    static lv_font_t font;
++    if (!font.get_glyph_dsc) {
++        font = muse_font_misans_16;
++        font.fallback = &lv_font_unscii_16;   /* symbols outside the subset */
++    }
++    return &font;
++}
++#else
++static const lv_font_t *reply_display_font(void) { return NULL; }
++#endif
++
++static const lv_font_t *reply_font_for(const char *text)
++{
++    const lv_font_t *font = reply_display_font();
++    return font ? font : s_font_for(text);
++}
++
 +/* The reading style for reply text: roomy letter/line spacing so the bold
 + * CJK glyphs stay legible, applied to every reply label (new or initial). */
 +#define REPLY_LETTER_SPACE 5
 +#define REPLY_LINE_SPACE   18
 +static void style_reply_label(lv_obj_t *label)
 +{
-+    lv_obj_set_width(label, 308);
++    lv_obj_set_width(label, 296);
 +    lv_label_set_long_mode(label, LV_LABEL_LONG_WRAP);
 +    muse_theme_set_style_text_color(label, lv_color_hex(0xe6e2ff), 0);
 +    lv_obj_set_style_text_letter_space(label, REPLY_LETTER_SPACE, 0);
 +    lv_obj_set_style_text_line_space(label, REPLY_LINE_SPACE, 0);
 +    lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_LEFT, 0);
++    const lv_font_t *font = reply_display_font();
++    if (font) lv_obj_set_style_text_font(label, font, 0);
 +}
 +
  /* Keep the main screen's caption font and let LVGL measure the full label. */
  static void layout_reply(void)
  {
-@@ -145,12 +159,8 @@ static void new_reply_cb(lv_event_t *event)
+@@ -92,11 +134,11 @@ static void load_reply(void)
+     s_withdrawn = snapshot.withdrawn;
+     if (snapshot.available) {
+         prepare_display(s_display, snapshot.shortened);
+-        lv_obj_set_style_text_font(s_label, s_font_for(s_display), 0);
++        lv_obj_set_style_text_font(s_label, reply_font_for(s_display), 0);
+         lv_label_set_text_static(s_label, s_display);
+     } else {
+         const char *none = muse_lang_menu(snapshot.failed ? "Latest reply unavailable" : "No reply yet");
+-        lv_obj_set_style_text_font(s_label, s_font_for(none), 0);
++        lv_obj_set_style_text_font(s_label, reply_font_for(none), 0);
+         lv_label_set_text(s_label, none);
+     }
+     lv_obj_add_flag(s_new, LV_OBJ_FLAG_HIDDEN);
+@@ -145,12 +187,8 @@ static void new_reply_cb(lv_event_t *event)
       * amount, so tapping doesn't jump the text under the reader's finger.
       * Scrolling to zero then brings the new answer into view naturally. */
      s_label = lv_label_create(s_scroll);
 -    lv_obj_set_width(s_label, 308);
 -    lv_label_set_long_mode(s_label, LV_LABEL_LONG_WRAP);
-+    style_reply_label(s_label);
-     lv_obj_set_style_text_font(s_label, s_font_for(s_display), 0);
+-    lv_obj_set_style_text_font(s_label, s_font_for(s_display), 0);
 -    muse_theme_set_style_text_color(s_label, lv_color_hex(0xd8d2ff), 0);
 -    lv_obj_set_style_text_line_space(s_label, 6, 0);
 -    lv_obj_set_style_text_align(s_label, LV_TEXT_ALIGN_LEFT, 0);
++    style_reply_label(s_label);
++    lv_obj_set_style_text_font(s_label, reply_font_for(s_display), 0);
      lv_obj_remove_flag(s_label, LV_OBJ_FLAG_CLICKABLE);
      lv_label_set_text_static(s_label, s_display);
      lv_obj_update_layout(s_label);
-@@ -198,12 +208,8 @@ void muse_latest_reply_build(lv_obj_t *tileview, muse_latest_reply_font_t font_f
+@@ -187,7 +225,9 @@ void muse_latest_reply_build(lv_obj_t *tileview, muse_latest_reply_font_t font_f
+ 
+     s_scroll = lv_obj_create(s_tile);
+     lv_obj_remove_style_all(s_scroll);
+-    lv_obj_set_size(s_scroll, 320, 280);
++    /* Stop above the "New reply" button at y=372 so the last line never
++     * hides its lower strokes behind the button. */
++    lv_obj_set_size(s_scroll, 320, 256);
+     lv_obj_align(s_scroll, LV_ALIGN_TOP_MID, 0, 106);
+     lv_obj_set_scroll_dir(s_scroll, LV_DIR_VER);
+     lv_obj_set_scrollbar_mode(s_scroll, LV_SCROLLBAR_MODE_ACTIVE);
+@@ -198,12 +238,8 @@ void muse_latest_reply_build(lv_obj_t *tileview, muse_latest_reply_font_t font_f
      lv_obj_set_style_width(s_scroll, 2, LV_PART_SCROLLBAR);
  
      s_label = lv_label_create(s_scroll);
 -    lv_obj_set_width(s_label, 308);
 -    lv_label_set_long_mode(s_label, LV_LABEL_LONG_WRAP);
-+    style_reply_label(s_label);
-     lv_obj_set_style_text_font(s_label, s_font_for(muse_lang_menu("No reply yet")), 0);
+-    lv_obj_set_style_text_font(s_label, s_font_for(muse_lang_menu("No reply yet")), 0);
 -    muse_theme_set_style_text_color(s_label, lv_color_hex(0xd8d2ff), 0);
 -    lv_obj_set_style_text_line_space(s_label, 6, 0);
 -    lv_obj_set_style_text_align(s_label, LV_TEXT_ALIGN_LEFT, 0);
++    style_reply_label(s_label);
++    lv_obj_set_style_text_font(s_label, reply_font_for(muse_lang_menu("No reply yet")), 0);
      lv_label_set_text(s_label, muse_lang_menu("No reply yet"));
      lv_obj_remove_flag(s_label, LV_OBJ_FLAG_CLICKABLE);
  
@@ -1712,7 +2019,7 @@ index 46490a1..c6e9fe0 100644
 +int  muse_settings_avatar_x(void);
 +bool muse_settings_set_avatar_x(int px);
 diff --git a/esp32/components/muse/muse_settings_ui.c b/esp32/components/muse/muse_settings_ui.c
-index 48d160c..53ccd72 100644
+index 48d160c..fa3cee0 100644
 --- a/esp32/components/muse/muse_settings_ui.c
 +++ b/esp32/components/muse/muse_settings_ui.c
 @@ -208,12 +208,23 @@ static void scale_geometry(void)
@@ -1778,6 +2085,15 @@ index 48d160c..53ccd72 100644
      }
  #endif
      return muse_lang_montserrat(font);
+@@ -2564,7 +2576,7 @@ static void build_sleep_page(lv_obj_t *tile)
+         }
+         note(list, muse_board->charged == MUSE_CHARGED_DONE
+                        ? "Never keeps a lit screen on from when the charger reports full until USB is unplugged."
+-                       : "Never keeps a lit screen on while USB is in and the battery is at 90% or more.");
++                       : "Never keeps a lit screen on while USB is in and the battery is at 90 percent or more.");
+     }
+     note(list, usb_on ? "On USB the screen stays on, charging or charged. Tap the screen, press a button or plug in USB to wake."
+                       : "On USB the screen times out as on battery. Tap the screen, press a button or plug in USB to wake.");
 diff --git a/esp32/components/muse/muse_subs.c b/esp32/components/muse/muse_subs.c
 index 2388012..15c8457 100644
 --- a/esp32/components/muse/muse_subs.c
@@ -2024,10 +2340,48 @@ index 0000000..a2cd979
 +    muse_tts_set_provider(&s_fish_provider);
 +}
 diff --git a/esp32/components/muse/muse_ui.c b/esp32/components/muse/muse_ui.c
-index 5f5b15d..2d553f6 100644
+index 5f5b15d..c932ec3 100644
 --- a/esp32/components/muse/muse_ui.c
 +++ b/esp32/components/muse/muse_ui.c
-@@ -847,6 +847,7 @@ static int s_read_art;          /* the bottom of Muse's small picture over a rea
+@@ -173,6 +173,16 @@ static const char *TAG = "muse_ui";
+ #define COLOR_LIT 0xf2efff
+ #define COLOR_APPROVAL 0x3fe0d0     /* Muse waits for the owner's OK: unlike busy's amber working accent */
+ #define COLOR_NO_CREDITS 0xff6e6e
++
++/* Agent Hughes: the 175C home is a pure avatar face. No bezel ring, no Wi-Fi
++ * / BLE / wake icons, no level meter, no page dots: only essential alerts,
++ * battery and speaker. Right-edge vertical swipe = volume, left = brightness. */
++#if CONFIG_MUSE_BOARD_WAVESHARE_S3_175C
++#define MUSE_UI_PURE_FACE 1
++#else
++#define MUSE_UI_PURE_FACE 0
++#endif
++
+ #define SETTINGS_TICK_S 0.25f
+ #define MENU_IDLE_CLOSE_MS 30000   /* an idle menu closes after 30 s */
+ #define STUCK_PRESS_MS 60000       /* a touch held this long stops counting as activity */
+@@ -203,6 +213,11 @@ static volatile bool s_volume_swiping;   /* input task: suppress screen-hold PTT
+ static muse_volume_swipe_t s_volume_swipe;
+ static lv_obj_t *s_volume_hint;
+ static lv_obj_t *s_volume_percent, *s_volume_bar;
++static volatile bool s_brightness_swiping;
++static muse_volume_swipe_t s_brightness_swipe;
++static bool s_edge_right;               /* right half = volume, left half = brightness */
++static lv_obj_t *s_brightness_hint;
++static lv_obj_t *s_brightness_percent, *s_brightness_bar;
+ #if CONFIG_MUSE_VOICE_NOTE_TOGGLE
+ static bool s_note_listening;   /* a toggled note is recording: keep its face up */
+ #endif
+@@ -214,7 +229,7 @@ static lv_obj_t *s_face;
+ static void update_tileview_swipe(void)
+ {
+     if (!s_tv) return;
+-    bool enabled = s_swipe_enabled && !s_touch_talk_down && !s_volume_swiping;
++    bool enabled = s_swipe_enabled && !s_touch_talk_down && !s_volume_swiping && !s_brightness_swiping;
+ #if CONFIG_MUSE_VOICE_NOTE_TOGGLE
+     enabled = enabled && !s_note_listening;
+ #endif
+@@ -847,6 +862,7 @@ static int s_read_art;          /* the bottom of Muse's small picture over a rea
  static int s_spk_x, s_spk_y;    /* the speaker's own place, from the screen's centre (build_answer) */
  static int s_big_y;             /* Muse's centre at full size */
  static int s_muse_y;            /* and now */
@@ -2035,7 +2389,7 @@ index 5f5b15d..2d553f6 100644
  static bool s_muse_up;          /* long layout: up out of the reply's way */
  static int s_from_px, s_from_y, s_to_px, s_to_y;
  
-@@ -1417,31 +1418,15 @@ static void on_touch_mic(lv_event_t *e)
+@@ -1417,31 +1433,15 @@ static void on_touch_mic(lv_event_t *e)
      }
  }
  
@@ -2074,7 +2428,7 @@ index 5f5b15d..2d553f6 100644
  }
  
  #if CONFIG_MUSE_TAP_TO_INTERRUPT
-@@ -1507,7 +1492,10 @@ static const lv_font_t *font_pick(const lv_font_t *full, const lv_font_t *compac
+@@ -1507,7 +1507,10 @@ static const lv_font_t *font_pick(const lv_font_t *full, const lv_font_t *compac
      return s_small ? compact : full;
  }
  
@@ -2086,7 +2440,7 @@ index 5f5b15d..2d553f6 100644
  LV_FONT_DECLARE(muse_font_cjk_noto_16)
  #define CJK_FONT muse_font_cjk_noto_16
  #elif CONFIG_MUSE_CJK_FONT_24
-@@ -1786,7 +1774,7 @@ static void move_muse_t(void *obj, int32_t t)
+@@ -1786,7 +1789,7 @@ static void move_muse_t(void *obj, int32_t t)
      (void)obj;
      set_canvas_px(s_from_px + (s_to_px - s_from_px) * t / 256);
      s_muse_y = s_from_y + (s_to_y - s_from_y) * t / 256;
@@ -2095,7 +2449,7 @@ index 5f5b15d..2d553f6 100644
  }
  
  /* Eases Muse to `px` centred at `y`, from wherever it is now. */
-@@ -1806,10 +1794,59 @@ static void move_muse(int px, int y)
+@@ -1806,10 +1809,59 @@ static void move_muse(int px, int y)
      lv_anim_start(&a);
  }
  
@@ -2156,7 +2510,7 @@ index 5f5b15d..2d553f6 100644
  }
  
  /* Live captions are a rolling tail, not paged voice-note replies. Keep the
-@@ -2311,7 +2348,7 @@ static void layout_read(int size)
+@@ -2311,7 +2363,7 @@ static void layout_read(int size)
  #endif
      }
      int ring_in = s_ring_in, top = s_read_top;
@@ -2165,7 +2519,7 @@ index 5f5b15d..2d553f6 100644
      int pitch = (lv_font_get_line_height(l->font) + CAPTION_LINE_SPACE) * l->scale;
      set_reply_box(l, 4, 1, top, cw, pitch);
      /* The widest page isn't the biggest: a round screen narrows towards the bottom. */
-@@ -2421,6 +2458,7 @@ static void build_answer(lv_obj_t *face, int ring_in)
+@@ -2421,6 +2473,7 @@ static void build_answer(lv_obj_t *face, int ring_in)
  
      s_reply_lbl = make_label(face, font, COLOR_CAPTION);
      lv_obj_set_style_text_line_space(s_reply_lbl, CAPTION_LINE_SPACE, 0);
@@ -2173,7 +2527,172 @@ index 5f5b15d..2d553f6 100644
      /* Pages come wrapped to fit; the transcript while thinking doesn't. */
      lv_label_set_long_mode(s_reply_lbl, LV_LABEL_LONG_MODE_WRAP);
      lv_obj_remove_flag(s_reply_lbl, LV_OBJ_FLAG_SCROLLABLE);
-@@ -2878,6 +2916,13 @@ static void build_screen(void)
+@@ -2708,49 +2761,125 @@ static void volume_hint_sync(void)
+     lv_anim_start(&fade);
+ }
+ 
++static void apply_brightness(int pct);
++
++static void show_brightness_hint(int pct)
++{
++    int lo = muse_settings_brightness_min();
++    if (pct < lo) pct = lo;
++    if (pct > 100) pct = 100;
++    /* A fresh drag immediately restores the indicator, even mid-fade. */
++    lv_anim_delete(s_brightness_hint, volume_hint_opacity);
++    lv_obj_set_style_opa(s_brightness_hint, LV_OPA_COVER, 0);
++    lv_label_set_text_fmt(s_brightness_percent, "%d%%", pct);
++    lv_bar_set_range(s_brightness_bar, lo, 100);
++    lv_bar_set_value(s_brightness_bar, pct, LV_ANIM_OFF);
++    lv_obj_remove_flag(s_brightness_hint, LV_OBJ_FLAG_HIDDEN);
++}
++
++static void finish_brightness_swipe(void)
++{
++    if (s_brightness_swiping && s_brightness_hint) {
++        int lo = muse_settings_brightness_min();
++        int pct = s_brightness_swipe.value < lo ? lo : s_brightness_swipe.value;
++        if (pct > 100) pct = 100;
++        if (pct != muse_settings_brightness()) {
++            muse_settings_set_brightness(pct);
++            apply_brightness(pct);
++        }
++        lv_anim_t fade;
++        lv_anim_init(&fade);
++        lv_anim_set_var(&fade, s_brightness_hint);
++        lv_anim_set_exec_cb(&fade, volume_hint_opacity);
++        lv_anim_set_values(&fade, LV_OPA_COVER, LV_OPA_TRANSP);
++        lv_anim_set_delay(&fade, VOLUME_HINT_HOLD_MS);
++        lv_anim_set_duration(&fade, VOLUME_HINT_FADE_MS);
++        lv_anim_set_completed_cb(&fade, volume_hint_faded);
++        lv_anim_start(&fade);
++    }
++    s_brightness_swipe.tracking = false;
++    s_brightness_swiping = false;
++    update_tileview_swipe();
++}
++
++static bool brightness_swipe_move(muse_volume_swipe_t *s, int x, int y)
++{
++    if (!muse_volume_swipe_move(s, x, y)) return false;
++    int lo = muse_settings_brightness_min();
++    if (s->value < lo) s->value = lo;
++    return true;
++}
++
++/* Right edge up/down = volume, left edge up/down = screen brightness. */
+ static void on_volume_swipe(lv_event_t *e)
+ {
+-    /* Do not treat bubbled events from a child control as background drags. */
+-    if (lv_event_get_target(e) != lv_event_get_current_target(e)) return;
++    /* Do not treat bubbled events from a child control as background drags.
++     * On the home the gesture is registered on its full-screen root, so
++     * presses on the hold region / buttons bubble up here too. */
++    if (!s_home && lv_event_get_target(e) != lv_event_get_current_target(e)) return;
+     lv_event_code_t code = lv_event_get_code(e);
+     lv_point_t point;
+     switch (code) {
+     case LV_EVENT_PRESSED:
+         s_volume_swipe = (muse_volume_swipe_t){0};
++        s_brightness_swipe = (muse_volume_swipe_t){0};
+         if (volume_swipe_allowed()) {
+             lv_indev_get_point(lv_indev_active(), &point);
+-            muse_volume_swipe_begin(&s_volume_swipe, point.x, point.y, s_h, muse_settings_volume());
++            s_edge_right = point.x >= s_w / 2;
++            if (s_edge_right) {
++                muse_volume_swipe_begin(&s_volume_swipe, point.x, point.y, s_h, muse_settings_volume());
++            } else {
++                muse_volume_swipe_begin(&s_brightness_swipe, point.x, point.y, s_h, muse_settings_brightness());
++            }
+         }
+         break;
+     case LV_EVENT_PRESSING:
+-        if (!s_volume_swipe.tracking) break;
++        if (!s_volume_swipe.tracking && !s_brightness_swipe.tracking) break;
+         if (!volume_swipe_allowed()) {
+             finish_volume_swipe();
++            finish_brightness_swipe();
+             break;
+         }
+         lv_indev_get_point(lv_indev_active(), &point);
+-        int old_value = s_volume_swipe.value;
+-        if (muse_volume_swipe_move(&s_volume_swipe, point.x, point.y)) {
+-            s_volume_swiping = true;
+-            update_tileview_swipe();
+-            if (old_value != s_volume_swipe.value) muse_audio_set_volume(s_volume_swipe.value);
+-            bool speaker_on = muse_settings_speaker_on();
+-            if ((s_volume_swipe.value == 0 && speaker_on) ||
+-                (s_volume_swipe.value > old_value && !speaker_on)) {
+-                speaker_on = s_volume_swipe.value > 0;
+-                muse_settings_set_speaker_on(speaker_on);
+-                if (s_speaker) show_speaker(speaker_on);
++        if (s_edge_right) {
++            if (!s_volume_swipe.tracking) break;
++            int old_value = s_volume_swipe.value;
++            if (muse_volume_swipe_move(&s_volume_swipe, point.x, point.y)) {
++                s_volume_swiping = true;
++                update_tileview_swipe();
++                if (old_value != s_volume_swipe.value) muse_audio_set_volume(s_volume_swipe.value);
++                bool speaker_on = muse_settings_speaker_on();
++                if ((s_volume_swipe.value == 0 && speaker_on) ||
++                    (s_volume_swipe.value > old_value && !speaker_on)) {
++                    speaker_on = s_volume_swipe.value > 0;
++                    muse_settings_set_speaker_on(speaker_on);
++                    if (s_speaker) show_speaker(speaker_on);
++                }
++                show_volume_hint(s_volume_swipe.value);
++            }
++        } else {
++            if (!s_brightness_swipe.tracking) break;
++            int old_value = s_brightness_swipe.value;
++            if (brightness_swipe_move(&s_brightness_swipe, point.x, point.y)) {
++                s_brightness_swiping = true;
++                update_tileview_swipe();
++                if (old_value != s_brightness_swipe.value) {
++                    muse_settings_set_brightness(s_brightness_swipe.value);
++                    apply_brightness(s_brightness_swipe.value);
++                }
++                show_brightness_hint(s_brightness_swipe.value);
+             }
+-            show_volume_hint(s_volume_swipe.value);
+         }
+         break;
+     case LV_EVENT_LONG_PRESSED:
+         /* A stationary hold belongs to push-to-talk on some round boards. */
+         if (!s_volume_swipe.claimed) s_volume_swipe.tracking = false;
++        if (!s_brightness_swipe.claimed) s_brightness_swipe.tracking = false;
+         break;
+     case LV_EVENT_RELEASED:
+     case LV_EVENT_PRESS_LOST:
+         finish_volume_swipe();
++        finish_brightness_swipe();
+         break;
+     default:
+         break;
+@@ -2833,10 +2962,12 @@ static void build_screen(void)
+         }
+     }
+ 
+-    if (s_home) {
++    if (s_home || MUSE_UI_PURE_FACE) {
+         /* No progress ring or bar: the avatar shows the turn, and nothing at
+          * the edge competes with the red mic ring. */
+-    } else if (!s_small && muse_board->no_ring) {
++    }
++#if !MUSE_UI_PURE_FACE
++    else if (!s_small && muse_board->no_ring) {
+         /* A square panel: progress along the bottom edge, as the compact
+          * layout has it, rather than a circle around Muse. */
+         s_bar = lv_obj_create(face);
+@@ -2862,6 +2993,7 @@ static void build_screen(void)
+         lv_obj_set_style_arc_rounded(s_ring, false, LV_PART_INDICATOR);
+         lv_obj_add_event_cb(s_ring, on_ring_draw, LV_EVENT_DRAW_MAIN | LV_EVENT_PREPROCESS, NULL);
+     }
++#endif /* !MUSE_UI_PURE_FACE */
+ 
+     /*
+      * Full layout, from the bottom up (offsets from the centre): two caption
+@@ -2878,6 +3010,13 @@ static void build_screen(void)
      int meter_y = cap_top - 6 - METER_SEG_PX / 2;
      int art_bottom = meter_y - METER_SEG_PX / 2 - 4;
      s_big_y = s_small ? 0 : art_bottom - (s_canvas_px / 2 - ART_BLANK_ROWS * (s_canvas_px / MUSE_PX_W));
@@ -2187,7 +2706,7 @@ index 5f5b15d..2d553f6 100644
      if (s_home) {
          s_big_y = s_hg.muse_y;
      }
-@@ -2898,7 +2943,7 @@ static void build_screen(void)
+@@ -2898,7 +3037,7 @@ static void build_screen(void)
      muse_image_init();
      s_canvas = lv_image_create(face);
      lv_image_set_src(s_canvas, &s_muse_src);
@@ -2196,7 +2715,58 @@ index 5f5b15d..2d553f6 100644
      s_muse_y = s_big_y;
      lv_obj_add_flag(s_canvas, LV_OBJ_FLAG_CLICKABLE);
      lv_obj_add_event_cb(s_canvas, on_canvas_clicked, LV_EVENT_CLICKED, NULL);
-@@ -3311,7 +3356,7 @@ static void notify_sync(void)
+@@ -2935,6 +3074,15 @@ static void build_screen(void)
+ #endif
+     s_power_lbl = make_label(status, &lv_font_unscii_8, COLOR_DIM);
+     lv_obj_set_flag(status, LV_OBJ_FLAG_HIDDEN, s_home);   /* the home's battery stands in */
++#if MUSE_UI_PURE_FACE
++    /* Keep the objects alive (update_chrome reads them), but the face shows
++     * only battery, speaker and essential alerts. */
++    lv_obj_add_flag(s_wifi_icon, LV_OBJ_FLAG_HIDDEN);
++    lv_obj_add_flag(s_ble_icon, LV_OBJ_FLAG_HIDDEN);
++#if CONFIG_MUSE_WAKEWORD_ENABLE
++    lv_obj_add_flag(s_listen_icon, LV_OBJ_FLAG_HIDDEN);
++#endif
++#endif
+ 
+     /* The compact layout leaves the state to the avatar and the caption,
+      * unless the screen is tall enough to fit it in small type above Muse. */
+@@ -2972,12 +3120,18 @@ static void build_screen(void)
+     }
+     /* Same rule as the state label: a square 128 px screen centres Muse over
+      * these rows, so there's nowhere to put this without covering the face. */
+-    lv_obj_set_flag(s_name_lbl, LV_OBJ_FLAG_HIDDEN, s_small && !s_tall && s_h < 200);
++    lv_obj_set_flag(s_name_lbl, LV_OBJ_FLAG_HIDDEN,
++                    (s_small && !s_tall && s_h < 200) || MUSE_UI_PURE_FACE);
+     if (s_home) {
+         /* The home's date / state line says these (muse_home.c). */
+         lv_obj_add_flag(s_state_lbl, LV_OBJ_FLAG_HIDDEN);
+         lv_obj_add_flag(s_name_lbl, LV_OBJ_FLAG_HIDDEN);
+         muse_home_build(face, &s_hg);
++        if (muse_board->audio_init) {
++            /* Right half up/down = volume, left half = brightness, on the
++             * home as well; the home root covers the whole face. */
++            lv_obj_add_event_cb(muse_home_root(), on_volume_swipe, LV_EVENT_ALL, NULL);
++        }
+     }
+     /* Muse's status shows only in the state label (update_status): a face
+      * without it doesn't wake for an approval. */
+@@ -3102,8 +3256,14 @@ static void build_screen(void)
+         muse_theme_set_style_bg_color(seg, lv_color_hex(COLOR_METER_OFF), 0);
+         int x = -span / 2 + i * (METER_SEG_PX + METER_GAP_PX) + METER_SEG_PX / 2;
+         lv_obj_align(seg, LV_ALIGN_CENTER, x, meter_y);
++#if MUSE_UI_PURE_FACE
++        lv_obj_add_flag(seg, LV_OBJ_FLAG_HIDDEN);
++#endif
+         s_meter[i] = seg;
+     }
++#if MUSE_UI_PURE_FACE
++    s_meter_visible = false;
++#endif
+ 
+     build_answer(face, ring_in);
+ }
+@@ -3311,7 +3471,7 @@ static void notify_sync(void)
      if (s_notify_pending_show) {
          s_notify_pending_show = false;
          s_notify_active = true;
@@ -2205,7 +2775,51 @@ index 5f5b15d..2d553f6 100644
          if (s_notify_msg) lv_label_set_text(s_notify_msg, s_notify_msg_buf);
          /* Never raised: made before the pairing card, the cover and the
           * passcode screens on the top layer, it stays under them. */
-@@ -3730,7 +3775,9 @@ static void build_overlays(void)
+@@ -3677,6 +3837,33 @@ static void build_volume_hint(void)
+     lv_obj_set_style_radius(s_volume_bar, LV_RADIUS_CIRCLE, LV_PART_INDICATOR);
+     lv_obj_remove_flag(s_volume_bar, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+     lv_obj_add_flag(s_volume_hint, LV_OBJ_FLAG_HIDDEN);
++
++    /* Mirror indicator on the left edge for brightness. */
++    s_brightness_hint = lv_obj_create(lv_layer_top());
++    lv_obj_remove_style_all(s_brightness_hint);
++    lv_obj_set_size(s_brightness_hint, s_small ? 48 : 64,
++                    bar_height + lv_font_get_line_height(font) + pad * 3);
++    muse_theme_set_style_bg_color(s_brightness_hint, lv_color_hex(0x2f2410), 0);
++    lv_obj_set_style_bg_opa(s_brightness_hint, LV_OPA_COVER, 0);
++    lv_obj_set_style_pad_all(s_brightness_hint, pad, 0);
++    lv_obj_set_style_radius(s_brightness_hint, 16, 0);
++    lv_obj_align(s_brightness_hint, LV_ALIGN_CENTER, -s_w / 4, 0);
++    lv_obj_remove_flag(s_brightness_hint, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
++
++    s_brightness_percent = make_label(s_brightness_hint, font, COLOR_LIT);
++    lv_obj_align(s_brightness_percent, LV_ALIGN_TOP_MID, 0, 0);
++    lv_obj_remove_flag(s_brightness_percent, LV_OBJ_FLAG_CLICKABLE);
++    s_brightness_bar = lv_bar_create(s_brightness_hint);
++    lv_obj_set_size(s_brightness_bar, s_small ? 12 : 20, bar_height);
++    lv_obj_align(s_brightness_bar, LV_ALIGN_BOTTOM_MID, 0, 0);
++    lv_bar_set_orientation(s_brightness_bar, LV_BAR_ORIENTATION_VERTICAL);
++    lv_bar_set_range(s_brightness_bar, muse_settings_brightness_min(), 100);
++    muse_theme_set_style_bg_color(s_brightness_bar, lv_color_hex(0x4a3a20), LV_PART_MAIN);
++    muse_theme_set_style_bg_color(s_brightness_bar, lv_color_hex(0xffd060), LV_PART_INDICATOR);
++    lv_obj_set_style_radius(s_brightness_bar, LV_RADIUS_CIRCLE, LV_PART_MAIN);
++    lv_obj_set_style_radius(s_brightness_bar, LV_RADIUS_CIRCLE, LV_PART_INDICATOR);
++    lv_obj_remove_flag(s_brightness_bar, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
++    lv_obj_add_flag(s_brightness_hint, LV_OBJ_FLAG_HIDDEN);
+ }
+ 
+ #if CONFIG_MUSE_WIFI_PORTAL
+@@ -3710,6 +3897,9 @@ static void build_overlays(void)
+         lv_obj_remove_flag(d, LV_OBJ_FLAG_CLICKABLE);
+         int dx = (int)lroundf((i - (s_ndots - 1) / 2.0f) * dg.dot_pitch);
+         lv_obj_set_pos(d, s_w / 2 + dx - dg.dot_d / 2, dg.dot_cy - dg.dot_d / 2);
++#if MUSE_UI_PURE_FACE
++        lv_obj_add_flag(d, LV_OBJ_FLAG_HIDDEN);
++#endif
+         s_dots[i] = d;
+     }
+ 
+@@ -3730,7 +3920,9 @@ static void build_overlays(void)
      lv_obj_set_style_radius(s_camera_hint, 18, 0);
      lv_obj_add_flag(s_camera_hint, LV_OBJ_FLAG_HIDDEN);
      lv_obj_t *hint_text = lv_label_create(s_camera_hint);
@@ -2216,7 +2830,7 @@ index 5f5b15d..2d553f6 100644
      lv_obj_center(hint_text);
      lv_obj_add_event_cb(s_camera_hint, on_camera_hint_clicked, LV_EVENT_CLICKED, NULL);
  #endif
-@@ -3749,7 +3796,11 @@ static void build_overlays(void)
+@@ -3749,7 +3941,11 @@ static void build_overlays(void)
          s_end_hint_lbl = make_label(scr, &lv_font_montserrat_14, 0x70baff);
          lv_obj_set_style_text_align(s_talk_hint_lbl, LV_TEXT_ALIGN_CENTER, 0);
          lv_obj_set_style_text_align(s_end_hint_lbl, LV_TEXT_ALIGN_CENTER, 0);
@@ -2229,7 +2843,7 @@ index 5f5b15d..2d553f6 100644
          lv_obj_add_flag(s_talk_hint_lbl, LV_OBJ_FLAG_HIDDEN);
          lv_obj_add_flag(s_end_hint_lbl, LV_OBJ_FLAG_HIDDEN);
  #endif
-@@ -3777,11 +3828,11 @@ static void build_overlays(void)
+@@ -3777,11 +3973,11 @@ static void build_overlays(void)
      lv_obj_add_flag(s_notify_card, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_HIDDEN);
      lv_obj_add_event_cb(s_notify_card, on_notify_clicked, LV_EVENT_CLICKED, NULL);
  
@@ -2243,7 +2857,7 @@ index 5f5b15d..2d553f6 100644
  
      s_notify_msg = make_label(s_notify_card, font_pick(&lv_font_montserrat_20, FONT_COMPACT), COLOR_LIT);
      lv_obj_set_width(s_notify_msg, lv_pct(100));
-@@ -3790,9 +3841,9 @@ static void build_overlays(void)
+@@ -3790,9 +3986,9 @@ static void build_overlays(void)
      lv_obj_remove_flag(s_notify_msg, LV_OBJ_FLAG_CLICKABLE);
      lv_label_set_text(s_notify_msg, "");
  
@@ -2255,7 +2869,26 @@ index 5f5b15d..2d553f6 100644
  #endif
  
  #if CONFIG_MUSE_VOICE_SESSION
-@@ -4284,10 +4335,11 @@ static void update_chrome(float now)
+@@ -4055,7 +4251,8 @@ static void update_chrome(float now)
+                 /* None on the Settings list either (the cards
+                  * run to the bottom), nor on the locked face (its lock glyph
+                  * takes their place, muse_home.c), nor while "Bench" shows. */
+-                lv_obj_set_flag(s_dots[i], LV_OBJ_FLAG_HIDDEN, (page && (subpage || s_home)) || locked || bench);
++                lv_obj_set_flag(s_dots[i], LV_OBJ_FLAG_HIDDEN,
++                                (page && (subpage || s_home)) || locked || bench || MUSE_UI_PURE_FACE);
+             }
+             s_shown_page = shown;
+         }
+@@ -4151,7 +4348,7 @@ static void update_chrome(float now)
+      * (Muse talking, a button turn, the runner stopped). */
+     int listen = !muse_wakeword_enabled() ? 0 : muse_wakeword_listening() ? 2 : 1;
+     if (listen != s_shown_listen) {
+-        lv_obj_set_flag(s_listen_icon, LV_OBJ_FLAG_HIDDEN, listen == 0);
++        lv_obj_set_flag(s_listen_icon, LV_OBJ_FLAG_HIDDEN, listen == 0 || MUSE_UI_PURE_FACE);
+         color_mic(s_listen_icon, listen == 2 ? COLOR_ACCENT : COLOR_DIM);
+         s_shown_listen = listen;
+     }
+@@ -4284,10 +4481,11 @@ static void update_chrome(float now)
      } else if (let_go) {
          /* What happens if it isn't: the power chip's long press is ROM
           * download mode (the physical recovery tier, kept as it is). */
@@ -2271,7 +2904,17 @@ index 5f5b15d..2d553f6 100644
              lv_label_set_text(s_pair_hint, hint);
          }
      } else if (b.passkey || confirm) {
-@@ -4605,6 +4657,16 @@ static void update_status(muse_mode_t mode, float now)
+@@ -4442,6 +4640,9 @@ static void invalidate_meter(void)
+ 
+ static void set_meter_visible(bool visible)
+ {
++#if MUSE_UI_PURE_FACE
++    visible = false;   /* nothing between the avatar and the screen edge */
++#endif
+     if (s_small || s_home || visible == s_meter_visible) {
+         return;
+     }
+@@ -4605,6 +4806,16 @@ static void update_status(muse_mode_t mode, float now)
          s_shown_name = name;
          s_shown_presence_version = s_presence_version;
      }
@@ -2288,7 +2931,7 @@ index 5f5b15d..2d553f6 100644
      if ((int)mode != s_shown_state || accent != s_shown_status_accent) {
          muse_theme_set_style_text_color(s_state_lbl, lv_color_hex(accent), 0);
          if (s_ring) {
-@@ -5048,6 +5110,11 @@ static void volume_watch(void)
+@@ -5048,6 +5259,11 @@ static void volume_watch(void)
      if (!by) {
          return;
      }
@@ -2480,388 +3123,3 @@ index d61d1fb..62cef72 100644
 +
  if __name__ == "__main__":
      unittest.main()
-diff --git a/esp32/tools/muse/gen_cjk_misans_font.sh b/esp32/tools/muse/gen_cjk_misans_font.sh
-new file mode 100755
-index 0000000..5035889
---- /dev/null
-+++ b/esp32/tools/muse/gen_cjk_misans_font.sh
-@@ -0,0 +1,84 @@
-+#!/bin/sh
-+# Copyright (c) Meta Platforms, Inc. and affiliates.
-+#
-+# Licensed under the Apache License, Version 2.0 (the "License");
-+# you may not use this file except in compliance with the License.
-+# You may obtain a copy of the License at
-+#
-+#     http://www.apache.org/licenses/LICENSE-2.0
-+#
-+# Unless required by applicable law or agreed to in writing, software
-+# distributed under the License is distributed on an "AS IS" BASIS,
-+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-+# See the License for the specific language governing permissions and
-+# limitations under the License.
-+
-+# Regenerates components/muse/fonts/muse_font_misans_16.c: MiSans Medium at
-+# 16 px, 4 bpp, for CJK punctuation, the 6763 hanzi of GB2312, the fullwidth
-+# forms and every CJK codepoint used by muse_lang.c. Needs curl, unzip,
-+# shasum, python3 and npx. Set MISANS_ZIP to reuse an already downloaded
-+# official MiSans.zip instead of fetching it again.
-+set -eu
-+
-+HERE="$(cd "$(dirname "$0")/../.." && pwd)"
-+OUT="$HERE/components/muse/fonts/muse_font_misans_16.c"
-+TMP="$(mktemp -d)"
-+trap 'rm -rf "$TMP"' EXIT
-+
-+# MiSans Global, official Xiaomi download (hyperos.mi.com/font/zh/download/).
-+ZIP_SHA256=b6aa1fc827035922612df8edf36e5609bca1c5441e25cd57572204569b7b81d9
-+OTF_SHA256=f9239c75fa0a661b788916250c6d4ad0d52d8a643f1ce2a9142f6588d4d2cb64
-+ZIP_URL=https://hyperos.mi.com/font-download/MiSans.zip
-+
-+if [ -n "${MISANS_ZIP:-}" ]; then
-+    ZIP="$MISANS_ZIP"
-+else
-+    ZIP="$TMP/MiSans.zip"
-+    curl -fsSL -o "$ZIP" "$ZIP_URL"
-+fi
-+echo "$ZIP_SHA256  $ZIP" | shasum -a 256 -c - >/dev/null || {
-+    echo "MiSans.zip: SHA-256 is not $ZIP_SHA256; not writing $OUT" >&2
-+    exit 1
-+}
-+unzip -p "$ZIP" "MiSans/otf/MiSans-Medium.otf" > "$TMP/misans.otf"
-+echo "$OTF_SHA256  $TMP/misans.otf" | shasum -a 256 -c - >/dev/null || {
-+    echo "MiSans-Medium.otf: SHA-256 is not $OTF_SHA256; not writing $OUT" >&2
-+    exit 1
-+}
-+
-+# GB2312's hanzi plus every CJK/fullwidth character that appears in the UI
-+# language table, so no translated label can fall back to a missing glyph.
-+HANZI=$(python3 - "$HERE/components/muse/muse_lang.c" <<'PY'
-+import sys
-+cps = set()
-+for hi in range(0xB0, 0xF8):
-+    for lo in range(0xA1, 0xFF):
-+        try:
-+            cps.add(ord(bytes([hi, lo]).decode("gb2312")))
-+        except UnicodeDecodeError:
-+            pass
-+with open(sys.argv[1], encoding="utf-8") as f:
-+    for ch in f.read():
-+        cp = ord(ch)
-+        if 0x3000 <= cp <= 0x30FF or 0xFF00 <= cp <= 0xFFEF or 0x3400 <= cp <= 0x9FFF:
-+            cps.add(cp)
-+print(",".join(hex(c) for c in sorted(cps)))
-+PY
-+)
-+npx -y lv_font_conv@1.5.3 --font "$TMP/misans.otf" --size 16 --bpp 4 \
-+    --format lvgl --lv-font-name muse_font_misans_16 --no-compress \
-+    -r 0x3000-0x30FF -r 0xFF00-0xFFEF -r "$HANZI" -o "$TMP/font.c"
-+# Xiaomi's notice, above lv_font_conv's own header.
-+{ cat <<'EOF'
-+/*
-+ * MiSans Medium from MiSans Global (https://hyperos.mi.com/font/zh/), an
-+ * unaltered subset converted for LVGL by tools/muse/gen_cjk_misans_font.sh.
-+ * Copyright © 2020-2025 Beijing Xiaomi Mobile Software Co.,Ltd.
-+ * All Rights Reserved.
-+ * Licensed under the MiSans Font Intellectual Property License Agreement;
-+ * see LICENSE-misans.txt.
-+ */
-+
-+EOF
-+  sed -e 's|#include "lvgl/lvgl.h"|#include "lvgl.h"|' -e "s|$TMP/||g" "$TMP/font.c"; } > "$OUT"
-+echo "wrote $OUT"
-diff --git a/web-flasher/i18n.js b/web-flasher/i18n.js
-index 0e7f913..f0f80da 100644
---- a/web-flasher/i18n.js
-+++ b/web-flasher/i18n.js
-@@ -410,6 +410,169 @@ export const STRINGS = Object.freeze({
-     "note.reterminal-sticky": "書き込みには約3分かかります。タブを前面に表示したままにしてください。MuseはSeeedの工場出荷時ファームウェアを上書きします。あとから元に戻せるよう、事前にフラッシュメモリをバックアップしてください：`python -m esptool --chip esp32s3 -p PORT read-flash 0 ALL sticky-factory.bin`",
-     "note.muse-opengnd-sku01": "MuseはS1の工場出荷時パーティションを残し、このページはS1を消去（イレース）しません。事前に、Gitのチェックアウトの外にある非公開フォルダへフラッシュメモリをバックアップしてください：`BK=~/.local/share/muse-gadgets/backups && install -d -m 700 \"$BK\" && (umask 077; python -m esptool --chip esp32s3 -p PORT read-flash 0 0x1000000 \"$BK/opengnd-s1-backup.bin\")`",
-   }),
-+  zh: Object.freeze({
-+    "page.title": "Muse 设备网页刷机工具",
-+    "page.lede": "从桌面版 Chrome 或 Edge 直接把开源 Muse Gadget 固件刷进你的 ESP32 开发板。",
-+    "page.noscript": "网页刷机工具需要 JavaScript。请开启它，然后使用桌面版 Chrome 或 Edge。",
-+    "lang.label": "语言",
-+    "token.heading": "SDK token",
-+    "token.change": "修改",
-+    "token.clear": "清除",
-+    "token.intro.before": "设备需要你的 SDK token 才能配对。请从 ",
-+    "token.intro.after": " 获取（账户 > SDK tokens）。安装后它会通过 USB 发送给设备，并在固件更新后一直保留。",
-+    "token.label": "SDK token",
-+    "token.invalid": "这不是有效的 SDK token。请从 gadgets.muse.ai 重新复制。",
-+    "token.remember": "在此电脑上记住这个 token",
-+    "token.forgetSaved": "忘记已保存的 token",
-+    "token.rememberNote": "默认关闭，只有勾选后才会开启。开启后，当 token 成功送达设备，页面会把它以明文形式保存在此浏览器的本地存储中，因此任何使用这台电脑上该浏览器配置文件的人都能读取它。取消勾选或点击“忘记已保存的 token”即可删除。",
-+    "install.heading": "安装",
-+    "install.board": "开发板",
-+    "install.allPorts": "显示所有串口，而不只是这块板的 USB 设备",
-+    "install.noToken": "你还没有输入 SDK token。不输入也能安装，但设备在没有 token 前无法配对。",
-+    "install.button": "连接并安装",
-+    "install.unsupported": "你的浏览器不支持 Web Serial。请使用桌面版 Chrome 或 Edge。",
-+    "install.notAllowed": "Web Serial 需要安全（https）连接。",
-+    "install.note": "安装期间请让此标签页保持在前台。更新会保留你的配对信息、Wi-Fi 设置和 token。固件写入后，页面会检查设备运行的版本、发送你的 token 并显示“完成”；之后在 Muse 应用里设置设备即可。",
-+    "install.dialogLanguage": "安装器窗口为英文显示。",
-+    "install.holdsPort": "下方的“设备设置”正连接到一台设备。请先在那里断开连接再安装。",
-+    "install.noManifest": "此页面无法加载该开发板的构建文件，因此无法安装。请刷新页面重试。",
-+    "install.noBoards": "此页面无法加载开发板列表，因此无法安装。请刷新页面重试。",
-+    "install.dialogFailed": "安装器无法加载，此页面无法安装。请刷新页面重试。",
-+    "install.written": "写入完成，正在检查设备版本…",
-+    "install.checking": "正在检查设备版本…",
-+    "install.noVersion": "固件已写入，但设备没有上报版本号，因此无法确认更新。请拔下设备再插入，然后使用“已安装？”下的“检查版本”。",
-+    "install.noVersionBecause": "固件已写入，但此页面无法检查设备版本（{error}）。请拔下设备再插入，然后使用“已安装？”下的“检查版本”。",
-+    "install.portNotClosed": "固件已写入，但安装器的串口没有关闭，因此此页面无法检查版本或发送 token。请拔下设备再插入，然后使用“已安装？”下的“检查版本”和“向设备发送 token”。",
-+    "install.wrongVersion": "更新未生效：设备报告的是 {version}，而不是 {expected}。请重新安装。",
-+    "install.wrongVersionUnknown": "更新未生效：设备报告的版本 {version} 与此页面的版本不一致。请重新安装。",
-+    "install.needToken": "安装并检查完成：设备运行 {version}。现在在步骤 1 输入你的 SDK token，然后在“已安装？”下发送。",
-+    "install.sendingToken": "设备运行 {version}。正在发送你的 SDK token…",
-+    "install.tokenFailed": "{version} 已安装并检查，但你的 SDK token 发送失败：{error}",
-+    "install.done": "完成。设备运行 {version}，并已带上你的 token 重启；请在 Muse 应用里设置它。",
-+    "stop.cancelled": "没有安装任何内容；设备仍运行 {version}。",
-+    "stop.cancelledUnknown": "没有安装任何内容；设备仍运行原有固件。",
-+    "stop.failed": "更新在完成前中止。没有安装任何内容；设备仍运行 {version}。",
-+    "stop.failedUnknown": "更新在完成前中止。没有安装任何内容；设备仍运行原有固件。",
-+    "stop.erased": "更新在完成前中止：设备的闪存已被擦除，且没有写入新固件，因此在重新安装前无法启动。",
-+    "stop.partial": "更新在完成前中止：新固件只写入了一部分，设备可能无法启动。请保持连接并重新安装。",
-+    "transfer.noTouch": "在显示“完成”之前，请勿拔下设备或触碰它。",
-+    "transfer.wrist": "请先把手环从手腕上取下放好：移动可能唤醒它并导致更新中断。",
-+    "log.save": "保存日志",
-+    "log.note": "出问题了？保存此页面的日志并附在你的报告里。你的 token 只会以长度和指纹形式出现。",
-+    "token.sending": "正在向设备发送 SDK token…",
-+    "token.sent": "完成。设备已带上你的 token 重启；请在 Muse 应用里设置它。",
-+    "token.openFailed": "无法打开串口（{error}）。请关闭占用它的其他标签页或程序，或拔下设备再插入后重试。",
-+    "token.openDenied": "无法打开串口（{error}）。请刷新页面重试。",
-+    "token.readFailed": "无法读取串口（{error}）。请拔下设备再插入后重试。",
-+    "token.disconnected": "无法读取串口：端口一打开连接就断开了。请拔下设备再插入后重试。",
-+    "token.unknownError": "未知错误",
-+    "token.storedStalled": "设备已保存你的 token，但串口卡住了。请拔下设备释放端口，再插入并在 Muse 应用里设置它。",
-+    "token.refusedStalled": "{error}串口也卡住了：请拔下设备释放端口，再插入后重试。",
-+    "token.rejected": "设备提示这不是有效的 SDK token。",
-+    "token.storeFailed": "设备无法保存 token（{answer}）。",
-+    "token.writeTimeout": "串口写入卡住了。请拔下设备释放端口，再插入后重试。",
-+    "version.writeTimeout": "串口写入卡住了。请拔下设备释放端口，再插入后重试。",
-+    "token.noAnswer": "设备没有应答。请确认它运行的是此页面的固件，并且你选的是它的控制台端口。若仍无应答，请拔下再插入后重试。",
-+    "token.noAnswerTryOther": "设备在此端口没有应答。有些板子（如 SenseCAP Watcher）会显示两个同名的串口：请再按一次“向设备发送 token”并选择另一个（通常是编号较大的那个）。若两个都无应答，请拔下设备再插入后重试。",
-+    "already.summary": "已经装好了？发送 token 或检查版本",
-+    "already.note": "适用于运行此页面固件的设备。出现提示时请选择它的端口。",
-+    "already.send": "向设备发送 token",
-+    "already.checkVersion": "检查版本",
-+    "already.holds": "请先断开下方的“设备设置”。",
-+    "already.needToken": "请先在步骤 1 输入你的 SDK token。",
-+    "port.pickFailed": "无法打开端口选择器（{error}）。请刷新页面重试；若反复出现，请保存日志并报告。",
-+    "port.stuck": "设备停止接收数据，因此此页面无法释放它的端口。请拔下设备再插入后重试。",
-+    "version.asking": "正在向设备询问版本…",
-+    "version.none": "设备没有上报版本号。请确认它运行的是此页面的固件，并且你选的是它的控制台端口。",
-+    "version.openFailed": "无法打开串口（{error}）。请关闭占用它的其他标签页或程序后重试。",
-+    "version.openDenied": "无法打开串口（{error}）。请刷新页面重试。",
-+    "version.readFailed": "无法读取串口（{error}）。请拔下设备再插入后重试。",
-+    "version.current": "此设备运行 {version}，正是此页面为 {board} 安装的版本。",
-+    "version.other": "此设备运行 {version}。此页面为 {board} 安装的是 {expected}。",
-+    "version.noBuild": "此设备运行 {version}。此页面没有 {board} 的构建文件。",
-+    "version.noBoards": "此设备运行 {version}。此页面无法加载开发板列表，因此无法判断这是否就是它安装的 版本。",
-+    "settings.summary": "设备设置",
-+    "settings.intro": "通过 USB 读取并修改设备的屏幕与声音设置。适用于运行此页面固件、带 Muse 屏幕界面的开发板。出现提示时请选择它的端口。设备上其他设置和数据不会改变。",
-+    "settings.connect": "连接到设备",
-+    "settings.credentialSet": "是",
-+    "settings.credentialNotSet": "否",
-+    "settings.disconnect": "断开",
-+    "settings.reload": "重新加载",
-+    "setting.brightness": "亮度",
-+    "setting.sleep": "自动息屏",
-+    "setting.sleepUnit": "秒；0 表示常亮",
-+    "setting.volume": "扬声器音量",
-+    "setting.speaker": "扬声器",
-+    "setting.speakerOn": "开启",
-+    "setting.mic_gain": "麦克风增益",
-+    "settings.save": "保存更改",
-+    "settings.unsaved": "{count} 项未保存",
-+    "settings.device": "{board} · {name} · 固件 {fw} · Wi-Fi {wifi}",
-+    "settings.unknown": "未知",
-+    "settings.all": "设备报告的全部状态",
-+    "settings.reading": "正在读取设备设置…",
-+    "settings.current": "这些是设备当前的设置。",
-+    "settings.saving": "正在保存…",
-+    "settings.saved": "已保存。设备确认了每一项更改。",
-+    "settings.disconnected": "已断开连接。",
-+    "settings.unplugged": "设备已被拔下。",
-+    "settings.talkFailed": "无法与设备通信。请检查线缆后重试。",
-+    "settings.saveFailed": "{setting}：{error}",
-+    "settings.notSaved": "{setting}：无法保存。",
-+    "error.KEY": "此页面无法修改该设置。",
-+    "error.VALUE": "该值超出范围。",
-+    "error.STATUS": "设备的状态信息无法理解。请刷新重试。",
-+    "error.OPEN": "无法打开串口（{error}）。请关闭其他串口监视器后重试。",
-+    "error.CONNECT_TIMEOUT": "设备没有应答。设置功能适用于运行此页面固件、带 Muse 屏幕界面的开发板；请确认选的是它的控制台端口，或拔下再插入后重试。",
-+    "error.DISCONNECTED": "设备已被拔下。请重新连接。",
-+    "error.NOT_CONNECTED": "请先连接设备。",
-+    "error.TIMEOUT": "设备没有应答。请刷新以查看设置。",
-+    "error.REJECTED": "设备不接受该值。",
-+    "error.READBACK": "设备报告的值不一致。请刷新以查看设置。",
-+    "error.CLOSED": "已断开连接。",
-+    "error.CLOSE": "无法关闭串口（{error}）。请拔下设备再插入。",
-+    "status.board": "开发板",
-+    "status.chat": "USB 串聊",
-+    "status.device.name": "名称",
-+    "status.device.fw": "固件",
-+    "status.device.battery": "电池（%）",
-+    "status.device.wifi.on": "Wi-Fi 已开启",
-+    "status.device.wifi.state": "Wi-Fi 状态",
-+    "status.device.wifi.ssid": "Wi-Fi 网络",
-+    "status.device.wifi.ip": "IP 地址",
-+    "status.device.wifi.rssi": "Wi-Fi 信号（dBm）",
-+    "status.device.hatch.host": "Muse 主机",
-+    "status.device.hatch.vm": "Muse VM",
-+    "status.device.hatch.token": "已有 Muse 凭证",
-+    "status.device.hatch.state": "Muse 连接",
-+    "status.device.link.paired": "已配对",
-+    "status.device.link.state": "链路",
-+    "status.device.volume": "扬声器音量（%）",
-+    "status.device.speaker": "扬声器已开启",
-+    "status.device.mic_gain": "麦克风增益（dB）",
-+    "status.device.brightness": "亮度（%）",
-+    "status.device.sleep": "自动息屏（秒）",
-+    "status.device.last": "上一条命令",
-+    "flash.tooSmall": "此构建需要 {needed} MB 闪存，但这块板只有 {size} MB。请确认选对了开发板；设备上的内容未被更改。",
-+    "flash.noMinimum": "安装器不知道此构建需要多少闪存，因此未对开发板做任何更改。请刷新页面重新安装。",
-+    "flash.notErased": "安装器在擦除前无法检查这块板的闪存，因此既没有擦除也没有写入。请拔下开发板再插入后重新安装。",
-+    "footer.boot.before": "开发板没出现？有些板子需要在插入 USB 时按住 ",
-+    "footer.boot.after": "。",
-+    "footer.built.before": " 构建自 ",
-+    "footer.built.after": "。",
-+    "note.muse-waveshare-s3-175c": "安装前请确认你的板子是**1.75C（32 MB 闪存）**。不带 C 的 1.75 接线不同，但 USB 接口外观一样。",
-+    "note.muse-sensecap-watcher": "请选择编号较大的**第二个** USB Dual_Serial 端口（第一个是摄像头芯片）。这块板刷机较慢，约 4 分钟，请保持标签页在前台。Muse 会覆盖每台 Watcher 独有的出厂数据，因此**请先备份**，且不要擦除设备：`esp32/tools/muse/paced_esptool.py --chip esp32s3 -p PORT read-flash 0x9000 0x32000 nvsfactory.bin`",
-+    "note.muse-aipi": "Muse 会覆盖 AIPI 的出厂固件。为便于日后恢复，请先备份闪存：`python -m esptool --chip esp32s3 -p PORT read-flash 0 ALL aipi-factory.bin`",
-+    "note.muse-m5stack-sticks3": "StickS3 出厂运行 UiFlow2，USB 串口被禁用，因此此页面看不到它。首次安装时，请按 SDK 中 `esp32/devices/README.md` 里的 **M5Stack StickS3** 步骤启用端口并备份闪存，然后立即在此页面安装（重启后会回到 UiFlow2）。之后的更新无需此步骤。",
-+    "note.home-assistant-voice": "Muse 会覆盖 ESP32-S3 上的 ESPHome。XMOS 音频芯片的固件会保留。为便于日后恢复 ESPHome，请先备份闪存：`python -m esptool --chip esp32s3 -p PORT read-flash 0 ALL voice-pe-factory.bin`",
-+    "note.muse-m5stack-stopwatch": "Muse 会覆盖 M5Stack 的出厂固件。为便于日后恢复，请先备份闪存：`python -m esptool --chip esp32s3 -p PORT read-flash 0 ALL stopwatch-factory.bin`",
-+    "note.muse-m5stack-stickc-plus2": "Muse 会覆盖 M5Stack 的出厂固件。为便于日后恢复，请先备份闪存：`python -m esptool --chip esp32 -p PORT -b 230400 read-flash 0 0x800000 plus2.bin`",
-+    "note.muse-m5stack-core2": "仅适用于 **Core2 v1.0**。v1.1 电源芯片不同，不受支持。可通过背面贴纸确认是哪一个。Muse 会覆盖 M5Stack 出厂固件，因此请先备份闪存：`python -m esptool --chip esp32 -p PORT -b 230400 read-flash 0 0x1000000 core2.bin`",
-+    "note.muse-waveshare-s3-175": "安装前请确认你的板子是**不带 C 的 1.75**。1.75C 接线不同，但 USB 接口外观一样。",
-+    "note.muse-waveshare-s3-216": "Muse 会覆盖 Waveshare 的出厂演示。为便于日后恢复，请先备份闪存：`python -m esptool --chip esp32s3 -p PORT -b 921600 read-flash 0 0x1000000 waveshare-2.16-factory.bin`",
-+    "note.reterminal-sticky": "写入约需 3 分钟，请保持标签页在前台。Muse 会覆盖 Seeed 的出厂固件。为便于日后恢复，请先备份闪存：`python -m esptool --chip esp32s3 -p PORT read-flash 0 ALL sticky-factory.bin`",
-+    "note.muse-opengnd-sku01": "Muse 会保留 S1 的出厂分区，此页面也不会擦除 S1。请先备份闪存到 Git 仓库之外的私有文件夹：`BK=~/.local/share/muse-gadgets/backups && install -d -m 700 \"$BK\" && (umask 077; python -m esptool --chip esp32s3 -p PORT read-flash 0 0x1000000 \"$BK/opengnd-s1-backup.bin\")`",
-+  }),
- });
- 
- export const LANGUAGES = Object.freeze(Object.keys(STRINGS));
-@@ -458,7 +621,7 @@ export function initLanguage({ storage, languages = [] } = {}) {
-   try {
-     saved = storage?.getItem(STORAGE_KEY) ?? null;
-   } catch {}
--  current = LANGUAGES.includes(saved) ? saved : /^ja\b/i.test(languages[0] ?? "") ? "ja" : "en";
-+  current = LANGUAGES.includes(saved) ? saved : /^zh\b/i.test(languages[0] ?? "") ? "zh" : /^ja\b/i.test(languages[0] ?? "") ? "ja" : "en";
-   return current;
- }
- 
-diff --git a/web-flasher/index.html b/web-flasher/index.html
-index b953d31..d8692f6 100644
---- a/web-flasher/index.html
-+++ b/web-flasher/index.html
-@@ -137,6 +137,9 @@ limitations under the License.
-     :lang(ja) body, body:lang(ja) {
-       font-family: system-ui, -apple-system, "Segoe UI", "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Yu Gothic UI", Meiryo, "Noto Sans JP", sans-serif;
-     }
-+    :lang(zh) body, body:lang(zh) {
-+      font-family: system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", "Hiragino Sans GB", sans-serif;
-+    }
-     .page-head { display: flex; align-items: flex-start; gap: 1rem; }
-     .page-head h1 { flex: 1; }
-     .lang { flex: none; display: flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; margin-top: 0.3rem; }
-@@ -154,12 +157,14 @@ limitations under the License.
-       <h1 data-i18n="page.title">Muse Gadget Web Flasher</h1>
-       <div class="lang" role="group" aria-label="Language" data-i18n-label="lang.label">
-         <button type="button" data-lang="en" lang="en" aria-pressed="true">EN</button>
-+        <button type="button" data-lang="zh" lang="zh" aria-pressed="false">中文</button>
-         <button type="button" data-lang="ja" lang="ja" aria-pressed="false">日本語</button>
-       </div>
-     </header>
-     <p class="lede" data-i18n="page.lede">Flash the open source Muse Gadget firmware onto your ESP32 board, straight from Chrome or Edge on a desktop computer.</p>
-     <noscript>
-       <p class="warning" lang="en">The web flasher needs JavaScript. Turn it on and use Chrome or Edge on a desktop computer.</p>
-+      <p class="warning" lang="zh">网页刷机工具需要 JavaScript。请开启它，然后使用桌面版 Chrome 或 Edge。</p>
-       <p class="warning" lang="ja">このWebフラッシャーにはJavaScriptが必要です。JavaScriptを有効にし、PCのChromeまたはEdgeをご利用ください。</p>
-     </noscript>
- 
-diff --git a/web-flasher/tests/i18n.test.mjs b/web-flasher/tests/i18n.test.mjs
-index 24fcb9d..84dc6b2 100644
---- a/web-flasher/tests/i18n.test.mjs
-+++ b/web-flasher/tests/i18n.test.mjs
-@@ -49,12 +49,22 @@ const KEEP = [
- ];
- // The contributor's own Japanese says "serial chat" here.
- const REWORDED = { "status.chat": ["USB"] };
-+// A small stand-in mirroring the Japanese checks for the Chinese table.
-+const zh = (fn) => () => {
-+  setLanguage("zh");
-+  try {
-+    return fn();
-+  } finally {
-+    setLanguage("en");
-+  }
-+};
- const decode = (text) =>
-   text.replace(/&gt;/g, ">").replace(/&lt;/g, "<").replace(/&quot;/g, '"').replace(/&amp;/g, "&");
- const squash = (text) => text.replace(/\s+/g, " ");
- 
--test("every key is in both languages, and nothing else is", () => {
--  assert.deepEqual(Object.keys(STRINGS.ja), Object.keys(STRINGS.en));
-+test("every key is in every language, and nothing else is", () => {
-+  assert.deepEqual(Object.keys(STRINGS.en), Object.keys(STRINGS.ja));
-+  assert.deepEqual(Object.keys(STRINGS.zh), Object.keys(STRINGS.en));
-   for (const lang of LANGUAGES) {
-     for (const [key, value] of Object.entries(STRINGS[lang])) assert.equal(typeof value, "string", `${lang} ${key}`);
-   }
-@@ -72,6 +82,15 @@ test("placeholders, code, bold and untranslatable words match in Japanese", () =
-   }
- });
- 
-+test("placeholders, code and bold match in Chinese", () => {
-+  for (const [key, en] of Object.entries(STRINGS.en)) {
-+    const zhText = STRINGS.zh[key];
-+    assert.deepEqual(placeholders(zhText), placeholders(en), key);
-+    assert.deepEqual(codeSpans(zhText), codeSpans(en), key);
-+    assert.equal(zhText.split("**").length, en.split("**").length, key);
-+  }
-+});
-+
- test("every Japanese string is translated", () => {
-   // install.dialogLanguage is Japanese only (the installer is English); the
-   // footer's closing "." has no Japanese counterpart.
-@@ -88,6 +107,20 @@ test("every Japanese string is translated", () => {
-   }
- });
- 
-+test("every Chinese string is translated", () => {
-+  const CHINESE = /[\u4e00-\u9fff]/;
-+  // Install dialog is English-only upstream; names, punctuation and
-+  // placeholder-only templates have no Chinese characters to carry.
-+  const noChinese = [
-+    "install.dialogLanguage", "status.device.hatch.vm",
-+    "token.heading", "token.label", "footer.boot.after", "footer.built.after", "settings.saveFailed",
-+  ];
-+  for (const [key] of Object.entries(STRINGS.en)) {
-+    if (noChinese.includes(key)) continue;
-+    assert.match(STRINGS.zh[key], CHINESE, key);
-+  }
-+});
-+
- test("every key the page and scripts use exists", () => {
-   const used = new Set();
-   for (const [, key] of html.matchAll(/data-i18n(?:-label)?="([^"]+)"/g)) used.add(key);
-@@ -120,7 +153,7 @@ test("the page's English is the table's, and no visible text bypasses it", () =>
-     .replace(leaf, "")
-     .replace(/<[^>]+>/g, " ");
-   const words = squash(decode(rest)).trim().split(" ").filter(Boolean);
--  assert.deepEqual(words.sort(), ["1", "2", "BOOT", "EN", "gadgets.muse.ai", "main", "日本語"].sort());
-+  assert.deepEqual(words.sort(), ["1", "2", "BOOT", "EN", "gadgets.muse.ai", "main", "中文", "日本語"].sort());
- });
- 
- test("the no-JavaScript message is the table's, in both languages", () => {
-@@ -229,6 +262,7 @@ test("the choice persists; the browser's language counts only until one is made"
-   const storage = { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)) };
-   assert.equal(initLanguage({ storage, languages: ["en-US", "ja"] }), "en");
-   assert.equal(initLanguage({ storage, languages: ["ja-JP", "en"] }), "ja");
-+  assert.equal(initLanguage({ storage, languages: ["zh-CN", "en"] }), "zh");
-   assert.equal(store.size, 0);   // detecting stores nothing
-   setLanguage("en", { storage });
-   assert.equal(store.get(STORAGE_KEY), "en");
